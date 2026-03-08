@@ -1,0 +1,780 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Autoplay Policy Detection — The Story</title>
+<style>
+  *{margin:0;padding:0;box-sizing:border-box}
+  body{background:#07080d;overflow:hidden;font-family:'SF Mono','Fira Code','Cascadia Code',monospace;color:#e2e8f0}
+  canvas{display:block}
+
+  #narration{
+    position:fixed;bottom:0;left:0;right:0;
+    background:linear-gradient(transparent,rgba(7,8,13,0.96) 35%);
+    padding:72px 0 32px;pointer-events:none;text-align:center;
+    transition:opacity 0.4s;z-index:50;
+  }
+  #step-count{font-size:9px;letter-spacing:3px;text-transform:uppercase;color:#475569;margin-bottom:6px}
+  #step-title{font-size:19px;font-weight:600;color:#f1f5f9;margin-bottom:6px}
+  #step-text{font-size:12.5px;line-height:1.8;color:#94a3b8;max-width:600px;margin:0 auto;padding:0 20px}
+
+  #nav{position:fixed;bottom:24px;right:28px;display:flex;gap:8px;z-index:60}
+  #nav button{
+    background:rgba(15,23,42,0.75);border:1px solid #1e293b;color:#64748b;
+    padding:9px 18px;cursor:pointer;font-family:inherit;font-size:11px;
+    letter-spacing:0.5px;transition:all 0.2s;backdrop-filter:blur(6px);
+  }
+  #nav button:hover{border-color:#3b82f6;color:#93c5fd}
+  #nav button.primary{border-color:#3b82f6;color:#93c5fd}
+  #nav button:disabled{opacity:0.25;cursor:default}
+
+  #progress{position:fixed;bottom:0;left:0;height:2px;background:#3b82f6;transition:width 0.4s ease;z-index:70}
+  .tag{position:fixed;top:16px;left:50%;transform:translateX(-50%);font-size:9px;letter-spacing:3px;text-transform:uppercase;color:#293040;pointer-events:none;z-index:50}
+
+  #badge{
+    position:fixed;top:16px;right:20px;font-size:9px;letter-spacing:2px;text-transform:uppercase;
+    padding:4px 10px;border:1px solid transparent;transition:all 0.4s;pointer-events:none;z-index:50;opacity:0;
+  }
+  #badge.warn{opacity:1;border-color:#f59e0b;color:#fbbf24;background:rgba(245,158,11,0.06)}
+  #badge.danger{opacity:1;border-color:#ef4444;color:#fca5a5;background:rgba(239,68,68,0.06)}
+</style>
+</head>
+<body>
+
+<div class="tag">Autoplay Policy Detection — Threat Model</div>
+<div id="badge"></div>
+
+<div id="narration">
+  <div id="step-count"></div>
+  <div id="step-title"></div>
+  <div id="step-text"></div>
+</div>
+
+<div id="nav">
+  <button id="bp" disabled>← Back</button>
+  <button id="bn" class="primary">Begin →</button>
+</div>
+<div id="progress" style="width:0%"></div>
+
+<script type="importmap">
+{ "imports": {
+    "three": "./node_modules/three/build/three.module.js",
+    "three/addons/": "./node_modules/three/examples/jsm/"
+} }
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+// ═══════════════════════════════════════
+// CANVAS TEXTURE HELPERS
+// ═══════════════════════════════════════
+
+function createCanvasTexture(w, h, drawFn) {
+  const c = document.createElement('canvas');
+  c.width = w; c.height = h;
+  const ctx = c.getContext('2d');
+  drawFn(ctx, w, h);
+  const tex = new THREE.CanvasTexture(c);
+  tex.minFilter = THREE.LinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  return tex;
+}
+
+// ── Browser window texture (looks like a real macOS-style window) ──
+function drawBrowserWindow(ctx, w, h) {
+  // title bar
+  ctx.fillStyle = '#1e1e2e';
+  ctx.fillRect(0, 0, w, 80);
+  // traffic lights
+  const dots = [[0xec6a5e,'#ec6a5e'],[0xf4bf4f,'#f4bf4f'],[0x61c554,'#61c554']];
+  dots.forEach(([_,col], i) => {
+    ctx.fillStyle = col;
+    ctx.beginPath();
+    ctx.arc(40 + i*36, 40, 10, 0, Math.PI*2);
+    ctx.fill();
+  });
+  // tab
+  ctx.fillStyle = '#2a2a3c';
+  ctx.beginPath();
+  ctx.roundRect(180, 10, 260, 40, 8);
+  ctx.fill();
+  ctx.fillStyle = '#8888aa';
+  ctx.font = '18px sans-serif';
+  ctx.fillText('example.com', 200, 38);
+  // address bar
+  ctx.fillStyle = '#16161e';
+  ctx.beginPath();
+  ctx.roundRect(30, 56, w-60, 32, 6);
+  ctx.fill();
+  ctx.fillStyle = '#6b7280';
+  ctx.font = '16px monospace';
+  ctx.fillText('🔒 https://example.com/watch', 50, 78);
+  // page area
+  ctx.fillStyle = '#111118';
+  ctx.fillRect(0, 92, w, h-92);
+}
+
+// ── Webpage content texture ──
+function drawWebpage(ctx, w, h) {
+  ctx.fillStyle = '#0f0f17';
+  ctx.fillRect(0, 0, w, h);
+
+  // nav bar
+  ctx.fillStyle = '#1a1a28';
+  ctx.fillRect(0, 0, w, 64);
+  ctx.fillStyle = '#e2e8f0';
+  ctx.font = 'bold 22px sans-serif';
+  ctx.fillText('▶ StreamSite', 30, 42);
+  ctx.fillStyle = '#64748b';
+  ctx.font = '16px sans-serif';
+  ['Home','Trending','Library'].forEach((t,i) => ctx.fillText(t, 260+i*120, 42));
+
+  // hero video placeholder
+  ctx.fillStyle = '#1e293b';
+  ctx.beginPath();
+  ctx.roundRect(30, 84, w*0.62, h*0.55, 8);
+  ctx.fill();
+  // video gradient overlay
+  const grad = ctx.createLinearGradient(30,84+h*0.35,30,84+h*0.55);
+  grad.addColorStop(0,'transparent');
+  grad.addColorStop(1,'rgba(0,0,0,0.7)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(30, 84, w*0.62, h*0.55);
+  // play button
+  ctx.fillStyle = 'rgba(255,255,255,0.15)';
+  ctx.beginPath();
+  ctx.arc(30+w*0.31, 84+h*0.275, 40, 0, Math.PI*2);
+  ctx.fill();
+  ctx.fillStyle = '#ffffff';
+  ctx.beginPath();
+  ctx.moveTo(30+w*0.31-12, 84+h*0.275-18);
+  ctx.lineTo(30+w*0.31-12, 84+h*0.275+18);
+  ctx.lineTo(30+w*0.31+18, 84+h*0.275);
+  ctx.closePath();
+  ctx.fill();
+  // video title
+  ctx.fillStyle = '#e2e8f0';
+  ctx.font = 'bold 20px sans-serif';
+  ctx.fillText('Featured: Live Concert Stream', 50, 84+h*0.55-20);
+  // "autoplay" badge
+  ctx.fillStyle = '#3b82f6';
+  ctx.beginPath();
+  ctx.roundRect(50, 84+h*0.55-48, 90, 22, 4);
+  ctx.fill();
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 12px sans-serif';
+  ctx.fillText('AUTOPLAY', 60, 84+h*0.55-32);
+
+  // sidebar - audio player
+  ctx.fillStyle = '#1a1a28';
+  ctx.beginPath();
+  ctx.roundRect(w*0.65+10, 84, w*0.33-20, 80, 8);
+  ctx.fill();
+  ctx.fillStyle = '#a855f7';
+  ctx.beginPath();
+  ctx.arc(w*0.65+50, 124, 18, 0, Math.PI*2);
+  ctx.fill();
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '12px sans-serif';
+  ctx.fillText('♪', w*0.65+44, 129);
+  ctx.fillStyle = '#c4b5fd';
+  ctx.font = '14px sans-serif';
+  ctx.fillText('Now Playing: Ambient Mix', w*0.65+80, 118);
+  ctx.fillStyle = '#64748b';
+  ctx.font = '12px sans-serif';
+  ctx.fillText('Background Audio', w*0.65+80, 138);
+
+  // recommended grid
+  ctx.fillStyle = '#94a3b8';
+  ctx.font = '14px sans-serif';
+  ctx.fillText('Up Next', 30, h*0.55+120);
+  for (let i = 0; i < 3; i++) {
+    ctx.fillStyle = '#1e293b';
+    ctx.beginPath();
+    ctx.roundRect(30+i*(w*0.2+12), h*0.55+134, w*0.2, h*0.2, 6);
+    ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,0.06)';
+    ctx.beginPath();
+    ctx.arc(30+i*(w*0.2+12)+w*0.1, h*0.55+134+h*0.1, 14, 0, Math.PI*2);
+    ctx.fill();
+  }
+}
+
+// ── Enum code block texture ──
+function drawEnumBlock(ctx, w, h, highlight) {
+  ctx.fillStyle = '#0d1117';
+  ctx.fillRect(0, 0, w, h);
+  ctx.strokeStyle = '#30363d';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(1, 1, w-2, h-2);
+
+  // header
+  ctx.fillStyle = '#161b22';
+  ctx.fillRect(0, 0, w, 48);
+  ctx.fillStyle = '#8b949e';
+  ctx.font = '16px monospace';
+  ctx.fillText('AutoplayPolicy enum', 20, 32);
+
+  const lines = [
+    { text: 'enum AutoplayPolicy {', col: '#c9d1d9', y: 80 },
+    { text: '  "allowed",',          col: '#7ee787', y: 116, id: 'allowed' },
+    { text: '  "allowed-muted",',    col: '#d29922', y: 152, id: 'muted' },
+    { text: '  "disallowed"',        col: '#f85149', y: 188, id: 'disallowed' },
+    { text: '};',                    col: '#c9d1d9', y: 224 },
+  ];
+
+  ctx.font = '20px monospace';
+  lines.forEach(l => {
+    // highlight bar
+    if (highlight && l.id === highlight) {
+      ctx.fillStyle = l.id === 'allowed' ? 'rgba(126,231,135,0.08)' :
+                      l.id === 'muted' ? 'rgba(210,153,34,0.08)' :
+                      'rgba(248,81,73,0.08)';
+      ctx.fillRect(0, l.y-22, w, 34);
+      // arrow
+      ctx.fillStyle = l.col;
+      ctx.font = 'bold 24px sans-serif';
+      ctx.fillText('→', w-50, l.y+2);
+      ctx.font = '20px monospace';
+    }
+    ctx.fillStyle = l.col;
+    ctx.fillText(l.text, 20, l.y);
+  });
+}
+
+// ── Ghost browser texture (private mode) ──
+function drawGhostWindow(ctx, w, h) {
+  ctx.fillStyle = '#12101e';
+  ctx.fillRect(0, 0, w, h);
+  // title bar
+  ctx.fillStyle = '#1a1528';
+  ctx.fillRect(0, 0, w, 70);
+  // dots
+  const dots = ['#ec6a5e','#f4bf4f','#61c554'];
+  dots.forEach((col,i) => {
+    ctx.fillStyle = col; ctx.globalAlpha=0.5;
+    ctx.beginPath(); ctx.arc(35+i*30,35,8,0,Math.PI*2); ctx.fill();
+  });
+  ctx.globalAlpha = 1;
+  // incognito icon
+  ctx.fillStyle = '#7c3aed';
+  ctx.font = '28px sans-serif';
+  ctx.fillText('🕵️', w/2-14, 44);
+  ctx.fillStyle = '#a78bfa';
+  ctx.font = '14px sans-serif';
+  ctx.fillText('Private Browsing', w/2+24, 42);
+  // content
+  ctx.fillStyle = '#0f0a1a';
+  ctx.fillRect(0, 70, w, h-70);
+  ctx.fillStyle = '#6d28d9';
+  ctx.globalAlpha = 0.15;
+  ctx.font = '140px sans-serif';
+  ctx.fillText('🕵️', w/2-70, h/2+40);
+  ctx.globalAlpha = 1;
+}
+
+// ═══════════════════════════════════════
+// SCENE
+// ═══════════════════════════════════════
+
+const scene = new THREE.Scene();
+scene.fog = new THREE.FogExp2(0x07080d, 0.012);
+const camera = new THREE.PerspectiveCamera(42, innerWidth/innerHeight, 0.1, 200);
+camera.position.set(0, 5, 20);
+const renderer = new THREE.WebGLRenderer({ antialias:true });
+renderer.setSize(innerWidth, innerHeight);
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setClearColor(0x07080d);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+document.body.prepend(renderer.domElement);
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.dampingFactor = 0.05;
+controls.target.set(0, 3, 0);
+controls.maxPolarAngle = Math.PI*0.47;
+controls.enablePan = false;
+
+scene.add(new THREE.AmbientLight(0x1a2040, 1.8));
+const kl = new THREE.DirectionalLight(0x5588bb, 0.7);
+kl.position.set(8, 14, 10); kl.castShadow = true;
+kl.shadow.mapSize.set(1024,1024);
+kl.shadow.camera.near=1; kl.shadow.camera.far=35;
+kl.shadow.camera.left=-12; kl.shadow.camera.right=12;
+kl.shadow.camera.top=12; kl.shadow.camera.bottom=-12;
+scene.add(kl);
+scene.add(new THREE.DirectionalLight(0x223355, 0.25).translateX(-6).translateY(8));
+
+const floor = new THREE.Mesh(
+  new THREE.PlaneGeometry(50,50),
+  new THREE.MeshStandardMaterial({color:0x090b12,metalness:0.85,roughness:0.5})
+);
+floor.rotation.x=-Math.PI/2; floor.receiveShadow=true; scene.add(floor);
+scene.add(new THREE.GridHelper(50,50,0x10141e,0x0c0f18));
+
+// ═══════════════════════════════════════
+// USER
+// ═══════════════════════════════════════
+
+const uMat = new THREE.MeshPhongMaterial({color:0x06b6d4,emissive:0x06b6d4,emissiveIntensity:0.25});
+const userG = new THREE.Group();
+const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.3,0.45,1.4,6), uMat);
+torso.position.y=1.1; torso.castShadow=true; userG.add(torso);
+const headM = new THREE.Mesh(new THREE.SphereGeometry(0.3,8,8), uMat);
+headM.position.y=2.1; headM.castShadow=true; userG.add(headM);
+userG.position.set(-7,0,0);
+scene.add(userG);
+
+// ═══════════════════════════════════════
+// BROWSER WINDOW (sharp, proper frame)
+// ═══════════════════════════════════════
+
+const browserG = new THREE.Group();
+
+// frame shell
+const frameW = 8, frameH = 5.5, frameD = 0.15;
+const frameMat = new THREE.MeshPhongMaterial({color:0x1e1e2e,emissive:0x0a0a14,emissiveIntensity:0.1,shininess:120});
+
+// back panel
+const back = new THREE.Mesh(new THREE.BoxGeometry(frameW,frameH,0.05), frameMat);
+back.position.set(0,frameH/2,0); back.castShadow=true;
+browserG.add(back);
+// top bezel (title bar area)
+const topBezel = new THREE.Mesh(new THREE.BoxGeometry(frameW,0.08,frameD),frameMat);
+topBezel.position.set(0,frameH,frameD/2); topBezel.castShadow=true;
+browserG.add(topBezel);
+// bottom
+const botBezel = new THREE.Mesh(new THREE.BoxGeometry(frameW,0.08,frameD),frameMat);
+botBezel.position.set(0,0,frameD/2); botBezel.castShadow=true;
+browserG.add(botBezel);
+// left
+const lBezel = new THREE.Mesh(new THREE.BoxGeometry(0.08,frameH,frameD),frameMat);
+lBezel.position.set(-frameW/2,frameH/2,frameD/2); lBezel.castShadow=true;
+browserG.add(lBezel);
+// right
+const rBezel = lBezel.clone();
+rBezel.position.x = frameW/2;
+browserG.add(rBezel);
+
+// title bar texture
+const titleTex = createCanvasTexture(1024, 100, (ctx,w,h) => {
+  ctx.fillStyle = '#1e1e2e';
+  ctx.fillRect(0,0,w,h);
+  ['#ec6a5e','#f4bf4f','#61c554'].forEach((c,i)=>{
+    ctx.fillStyle=c; ctx.beginPath(); ctx.arc(30+i*28,h/2,9,0,Math.PI*2); ctx.fill();
+  });
+  ctx.fillStyle='#2a2a3c';
+  ctx.beginPath(); ctx.roundRect(140,12,220,h-24,8); ctx.fill();
+  ctx.fillStyle='#8888aa'; ctx.font='16px sans-serif'; ctx.fillText('example.com/watch',158,h/2+5);
+});
+const titleBar = new THREE.Mesh(
+  new THREE.PlaneGeometry(frameW-0.16, 0.45),
+  new THREE.MeshBasicMaterial({map:titleTex})
+);
+titleBar.position.set(0, frameH-0.3, 0.04);
+browserG.add(titleBar);
+
+// screen content
+const screenTex = createCanvasTexture(1024, 720, drawWebpage);
+const screenMesh = new THREE.Mesh(
+  new THREE.PlaneGeometry(frameW-0.16, frameH-0.65),
+  new THREE.MeshBasicMaterial({map:screenTex})
+);
+screenMesh.position.set(0, (frameH-0.65)/2+0.04, 0.04);
+browserG.add(screenMesh);
+
+// subtle screen glow
+const scrGlow = new THREE.PointLight(0x3b82f6, 0.3, 4);
+scrGlow.position.set(0, frameH/2, 1);
+browserG.add(scrGlow);
+
+browserG.position.set(0, 0.5, 0);
+scene.add(browserG);
+
+// ═══════════════════════════════════════
+// ENUM CODE BLOCK (floating panel)
+// ═══════════════════════════════════════
+
+let enumHighlight = null;
+
+function makeEnumPanel(hl) {
+  const tex = createCanvasTexture(512, 300, (ctx,w,h) => drawEnumBlock(ctx,w,h,hl));
+  return new THREE.MeshBasicMaterial({map:tex, transparent:true, opacity:0.95});
+}
+
+const enumPanel = new THREE.Mesh(new THREE.PlaneGeometry(4.5, 2.6), makeEnumPanel(null));
+enumPanel.position.set(0, 3, 5);
+enumPanel.visible = false;
+scene.add(enumPanel);
+
+// glow behind enum panel
+const enumGlow = new THREE.PointLight(0x58a6ff, 0.5, 5);
+enumGlow.position.set(0, 3, 6);
+scene.add(enumGlow);
+
+function setEnumHighlight(hl) {
+  if (enumHighlight === hl) return;
+  enumHighlight = hl;
+  enumPanel.material.dispose();
+  enumPanel.material = makeEnumPanel(hl);
+}
+
+// ═══════════════════════════════════════
+// CONNECTING ARROW (browser → enum)
+// ═══════════════════════════════════════
+
+const arrowCurve = new THREE.QuadraticBezierCurve3(
+  new THREE.Vector3(0, 2.5, 0.3),
+  new THREE.Vector3(0, 2, 3),
+  new THREE.Vector3(0, 3, 4.7)
+);
+const arrowPath = new THREE.Line(
+  new THREE.BufferGeometry().setFromPoints(arrowCurve.getPoints(24)),
+  new THREE.LineBasicMaterial({color:0xf59e0b, transparent:true, opacity:0.3})
+);
+arrowPath.visible = false;
+scene.add(arrowPath);
+
+const arrowDot = new THREE.Mesh(
+  new THREE.SphereGeometry(0.08,8,8),
+  new THREE.MeshBasicMaterial({color:0xf59e0b})
+);
+const arrowGlow = new THREE.PointLight(0xf59e0b, 0.4, 2);
+arrowDot.add(arrowGlow);
+arrowDot.visible = false;
+scene.add(arrowDot);
+
+// ═══════════════════════════════════════
+// DECISION RESULT DISPLAY (big text + glow)
+// ═══════════════════════════════════════
+
+function makeResultTexture(text, color, desc) {
+  return createCanvasTexture(800, 240, (ctx,w,h) => {
+    ctx.fillStyle = '#0a0c14';
+    ctx.fillRect(0,0,w,h);
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 2;
+    ctx.strokeRect(1,1,w-2,h-2);
+    ctx.fillStyle = color;
+    ctx.font = 'bold 48px monospace';
+    ctx.fillText(`"${text}"`, 30, 70);
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = '20px sans-serif';
+    // word wrap desc
+    const words = desc.split(' ');
+    let line = '', y = 120;
+    words.forEach(word => {
+      const test = line + word + ' ';
+      if (ctx.measureText(test).width > w-60) {
+        ctx.fillText(line, 30, y);
+        line = word + ' '; y += 28;
+      } else line = test;
+    });
+    ctx.fillText(line, 30, y);
+  });
+}
+
+const resultPanel = new THREE.Mesh(
+  new THREE.PlaneGeometry(6, 1.8),
+  new THREE.MeshBasicMaterial({color:0x000000})
+);
+resultPanel.position.set(0, 3, 7);
+resultPanel.visible = false;
+scene.add(resultPanel);
+
+function showResult(text, color, desc) {
+  resultPanel.material.dispose();
+  resultPanel.material = new THREE.MeshBasicMaterial({
+    map: makeResultTexture(text, color, desc),
+    transparent: true, opacity: 0.95
+  });
+  resultPanel.visible = true;
+}
+
+// ═══════════════════════════════════════
+// GHOST BROWSER (private mode)
+// ═══════════════════════════════════════
+
+const ghostG = new THREE.Group();
+const ghostFrameMat = new THREE.MeshPhongMaterial({color:0x1a1528,emissive:0x0a0614,emissiveIntensity:0.1,shininess:100});
+const gfW=6, gfH=4.2;
+const gBack = new THREE.Mesh(new THREE.BoxGeometry(gfW,gfH,0.05),ghostFrameMat);
+gBack.position.set(0,gfH/2,0); gBack.castShadow=true; ghostG.add(gBack);
+[[gfW,0.06,0.12,0,gfH],[gfW,0.06,0.12,0,0],[0.06,gfH,0.12,-gfW/2,gfH/2],[0.06,gfH,0.12,gfW/2,gfH/2]].forEach(([sx,sy,sz,px,py])=>{
+  const m=new THREE.Mesh(new THREE.BoxGeometry(sx,sy,sz),ghostFrameMat);
+  m.position.set(px,py,0.06); m.castShadow=true; ghostG.add(m);
+});
+const ghostScreenTex = createCanvasTexture(768,540, drawGhostWindow);
+const ghostScreen = new THREE.Mesh(
+  new THREE.PlaneGeometry(gfW-0.12, gfH-0.12),
+  new THREE.MeshBasicMaterial({map:ghostScreenTex})
+);
+ghostScreen.position.set(0,gfH/2,0.04);
+ghostG.add(ghostScreen);
+const ghostGlow = new THREE.PointLight(0x7c3aed, 0.3, 4);
+ghostGlow.position.set(0,gfH/2,1);
+ghostG.add(ghostGlow);
+ghostG.position.set(8,0.5,0);
+ghostG.visible = false;
+scene.add(ghostG);
+
+// Threat 1 result labels
+const t1labelNormal = new THREE.Mesh(
+  new THREE.PlaneGeometry(2.2,0.6),
+  new THREE.MeshBasicMaterial({map: createCanvasTexture(320,80,(ctx,w,h)=>{
+    ctx.fillStyle='rgba(239,68,68,0.12)'; ctx.fillRect(0,0,w,h);
+    ctx.strokeStyle='#ef4444'; ctx.lineWidth=2; ctx.strokeRect(1,1,w-2,h-2);
+    ctx.fillStyle='#fca5a5'; ctx.font='bold 22px monospace'; ctx.fillText('"disallowed"',16,h/2+8);
+  }), transparent:true})
+);
+t1labelNormal.position.set(0,2,0.15);
+t1labelNormal.visible = false;
+browserG.add(t1labelNormal);
+
+const t1labelPrivate = new THREE.Mesh(
+  new THREE.PlaneGeometry(2.2,0.6),
+  new THREE.MeshBasicMaterial({map: createCanvasTexture(320,80,(ctx,w,h)=>{
+    ctx.fillStyle='rgba(34,197,94,0.12)'; ctx.fillRect(0,0,w,h);
+    ctx.strokeStyle='#22c55e'; ctx.lineWidth=2; ctx.strokeRect(1,1,w-2,h-2);
+    ctx.fillStyle='#86efac'; ctx.font='bold 22px monospace'; ctx.fillText('"allowed"',16,h/2+8);
+  }), transparent:true})
+);
+t1labelPrivate.position.set(0,gfH/2,0.15);
+t1labelPrivate.visible = false;
+ghostG.add(t1labelPrivate);
+
+// "≠" between them
+const neqPanel = new THREE.Mesh(
+  new THREE.PlaneGeometry(1.2,0.8),
+  new THREE.MeshBasicMaterial({map: createCanvasTexture(160,100,(ctx,w,h)=>{
+    ctx.fillStyle='#ef4444'; ctx.font='bold 72px monospace'; ctx.fillText('≠',30,75);
+  }), transparent:true})
+);
+neqPanel.position.set(4.2,3,0.1);
+neqPanel.visible = false;
+scene.add(neqPanel);
+
+// ═══════════════════════════════════════
+// THREAT 2 ELEMENTS
+// ═══════════════════════════════════════
+
+const muteIcon = new THREE.Mesh(
+  new THREE.PlaneGeometry(1.4,0.8),
+  new THREE.MeshBasicMaterial({map: createCanvasTexture(200,120,(ctx,w,h)=>{
+    ctx.fillStyle='#f59e0b'; ctx.font='bold 56px sans-serif'; ctx.fillText('🔇',50,80);
+  }), transparent:true})
+);
+muteIcon.position.set(-1.5,4.8,0.2);
+muteIcon.visible = false;
+browserG.add(muteIcon);
+
+const unmuteIcon = new THREE.Mesh(
+  new THREE.PlaneGeometry(1.4,0.8),
+  new THREE.MeshBasicMaterial({map: createCanvasTexture(200,120,(ctx,w,h)=>{
+    ctx.fillStyle='#ef4444'; ctx.font='bold 56px sans-serif'; ctx.fillText('🔊',50,80);
+  }), transparent:true})
+);
+unmuteIcon.position.set(-1.5,4.8,0.2);
+unmuteIcon.visible = false;
+browserG.add(unmuteIcon);
+
+const alertRing = new THREE.Mesh(
+  new THREE.TorusGeometry(0.8,0.03,8,28),
+  new THREE.MeshPhongMaterial({color:0xef4444,emissive:0xef4444,emissiveIntensity:0.7,transparent:true,opacity:0.6})
+);
+alertRing.position.set(-1.5,3.2,0.2);
+alertRing.visible = false;
+browserG.add(alertRing);
+
+// ═══════════════════════════════════════
+// STEPS
+// ═══════════════════════════════════════
+
+let step=-1, camTP=new THREE.Vector3(0,5,20), camTL=new THREE.Vector3(0,3,0), curAnim=null;
+
+function hideExtras() {
+  enumPanel.visible=false; arrowPath.visible=false; arrowDot.visible=false;
+  resultPanel.visible=false; ghostG.visible=false;
+  t1labelNormal.visible=false; t1labelPrivate.visible=false; neqPanel.visible=false;
+  muteIcon.visible=false; unmuteIcon.visible=false; alertRing.visible=false;
+  setBadge('');
+}
+
+const S = [
+  // 0 — user + window
+  { t:'A user opens their browser', d:'Someone visits a website. The browser renders the page — a streaming site with a featured video and background audio. Nothing unusual yet.',
+    c:[-9,5,10], l:[-1,3,0],
+    s(){ hideExtras(); },
+    a(t){ headM.position.y=2.1+Math.sin(t*1.5)*0.025; }
+  },
+  // 1 — zoom into page
+  { t:'The page has media that wants to autoplay', d:'There\'s a video player front and center, marked "AUTOPLAY." An audio element sits in the sidebar. The developer wants both to start playing immediately when the page loads — no user click required.',
+    c:[0,3.8,5], l:[0,3,0],
+    s(){},
+    a(t){ scrGlow.intensity = 0.3+Math.sin(t*2)*0.08; }
+  },
+  // 2 — the question
+  { t:'The page asks: "Can I autoplay?"', d:'The page\'s JavaScript calls navigator.getAutoplayPolicy(). This call crosses a trust boundary — the web page is reaching into the browser\'s internals to ask about its policy configuration.',
+    c:[-1,3.5,7], l:[0,3,3],
+    s(){ arrowPath.visible=true; arrowDot.visible=true; enumPanel.visible=true; setEnumHighlight(null); },
+    a(t){
+      const p = (t*0.45)%1;
+      arrowDot.position.copy(arrowCurve.getPoint(p));
+      arrowGlow.intensity = 0.3+Math.sin(p*Math.PI)*0.4;
+    }
+  },
+  // 3 — enum block
+  { t:'The browser has three possible answers', d:'The spec defines exactly three return values in the AutoplayPolicy enum. Not a boolean. A tri-state. That middle value — "allowed-muted" — is where things get interesting.',
+    c:[0,3.5,8], l:[0,3,5],
+    s(){ enumPanel.visible=true; arrowPath.visible=false; arrowDot.visible=false; setEnumHighlight(null); },
+    a(t){ enumPanel.position.y = 3+Math.sin(t*1.2)*0.06; }
+  },
+  // 4 — allowed
+  { t:'"allowed" — Everything plays', d:'The browser says: go ahead. All media — audio, video, loud or quiet — may autoplay. The user hasn\'t restricted anything for this site, or the page has enough engagement.',
+    c:[0,3.5,8], l:[0,3,5],
+    s(){ enumPanel.visible=true; setEnumHighlight('allowed'); },
+    a(t){ enumPanel.position.y = 3+Math.sin(t*1.2)*0.04; }
+  },
+  // 5 — allowed-muted
+  { t:'"allowed-muted" — Only silent media', d:'Play if you want, but no sound. This reveals something specific: the browser has a partial-block policy. Not just yes/no — the shape of the rule is exposed. The spec defines "inaudible" as: volume=0, muted=true, or no audio track.',
+    c:[0,3.5,8], l:[0,3,5],
+    s(){ setEnumHighlight('muted'); },
+    a(t){ enumPanel.position.y = 3+Math.sin(t*1.2)*0.04; }
+  },
+  // 6 — disallowed
+  { t:'"disallowed" — Nothing autoplays', d:'Total block. Calling play() without a user gesture will return a rejected promise with NotAllowedError. The page should show a poster image or a play button instead.',
+    c:[0,3.5,8], l:[0,3,5],
+    s(){ setEnumHighlight('disallowed'); },
+    a(t){ enumPanel.position.y = 3+Math.sin(t*1.2)*0.04; }
+  },
+  // 7 — what the spec got right
+  { t:'What the spec got right', d:'This is genuinely useful. Before this API, developers had to call play() and catch the failure. For AudioContext, there was no way to check at all. The API enables graceful degradation — skip the download, show a poster, save bandwidth.',
+    c:[2,5,9], l:[0,3,0],
+    s(){ hideExtras(); },
+    a(t){ scrGlow.intensity = 0.3+Math.sin(t*1.5)*0.06; }
+  },
+  // 8 — transition to threats
+  { t:'Now — what can go wrong?', d:'We reviewed every normative line of this spec, cross-referenced the PING review from February 2023, and challenged every finding. Two threats survived that haven\'t been raised in any existing issue.',
+    c:[0,5.5,12], l:[0,3,0],
+    s(){ setBadge('warn','⚠ Entering threat analysis'); },
+    a(t){ scrGlow.intensity = 0.3+Math.sin(t*3)*0.12; }
+  },
+  // 9 — threat 1 intro
+  { t:'Threat #1 — Private Browsing Detection', d:'Section 4 claims: "It does not allow an origin to detect if users are in private browsing mode." Then their own questionnaire answer says: "Unless the user agent implements something specially which would return different answers." There\'s no normative requirement preventing divergent results.',
+    c:[4.5,4.5,9], l:[3.5,3,0],
+    s(){ setBadge('danger','⚠ IT2: Private mode detection'); ghostG.visible=true; ghostG.scale.set(0.01,0.01,0.01); },
+    a(t){ const s=Math.min(ghostG.scale.x+0.016,1); ghostG.scale.set(s,s,s); }
+  },
+  // 10 — two windows two results
+  { t:'Two windows. Two answers.', d:'Normal window returns "disallowed" — the user blocked autoplay. Private window returns "allowed" — different policy. The page now knows which mode it\'s running in. One API call. The spec provides zero normative guardrails.',
+    c:[4,4,8.5], l:[4,3,0],
+    s(){ t1labelNormal.visible=true; t1labelPrivate.visible=true; neqPanel.visible=true; },
+    a(t){
+      const f=0.4+Math.sin(t*3)*0.3;
+      t1labelNormal.material.opacity = f+0.3;
+      t1labelPrivate.material.opacity = f+0.3;
+      neqPanel.material.opacity = 0.6+Math.sin(t*4)*0.3;
+    }
+  },
+  // 11 — the fix
+  { t:'The fix is one sentence', d:'"A user agent MUST NOT return different AutoplayPolicy values for the same origin based solely on whether the context is in private browsing mode." One normative requirement. The Web Platform Design Principles already say: don\'t expose private mode to sites.',
+    c:[4.5,5,11], l:[3.5,3,0],
+    s(){},
+    a(t){ neqPanel.material.opacity = 0.4+Math.sin(t*2)*0.2; }
+  },
+  // 12 — threat 2 intro
+  { t:'Threat #2 — The Circumvention Loop', d:'The spec\'s Introduction explicitly says developers can "replace audible media with inaudible media to keep media playing." The code examples demonstrate it. The spec is teaching the circumvention pattern as a feature.',
+    c:[-2,4.5,5.5], l:[-1,3.5,0],
+    s(){ hideExtras(); setBadge('danger','⚠ IT5: Mute-then-unmute'); },
+    a(t){ scrGlow.intensity = 0.3+Math.sin(t*2)*0.08; }
+  },
+  // 13 — the attack
+  { t:'Start muted → then unmute', d:'Page detects "allowed-muted." Sets video.muted = true. Calls play(). Video starts silently. Then: video.muted = false. Sound blasts. The user\'s preference — "no auto-playing audio" — bypassed in two lines of code.',
+    c:[-2.5,4.2,4.5], l:[-1.5,3.5,0],
+    s(){ muteIcon.visible=true; },
+    a(t){
+      const cycle = (t*0.35)%3;
+      if (cycle>1.5) {
+        muteIcon.visible=false; unmuteIcon.visible=true;
+        alertRing.visible=true;
+        const s=1+(cycle-1.5)*0.7;
+        alertRing.scale.set(s,s,s);
+        alertRing.material.opacity=Math.max(0,0.6-(cycle-1.5)*0.35);
+      } else {
+        muteIcon.visible=true; unmuteIcon.visible=false;
+        alertRing.visible=false; alertRing.scale.set(1,1,1); alertRing.material.opacity=0.6;
+      }
+    }
+  },
+  // 14 — non-normative note
+  { t:'The defense is a non-normative Note', d:'§2.2.2 says: "it is recommended for a user agent to pause that media element." But per the Conformance section, Notes carry zero conformance weight. A browser that ignores this is fully spec-compliant. The spec teaches the attack and makes the defense optional.',
+    c:[-1.5,3.5,6], l:[-1,3,0],
+    s(){ muteIcon.visible=false; unmuteIcon.visible=true; },
+    a(t){ alertRing.visible=true; const s=1+Math.sin(t*2)*0.12; alertRing.scale.set(s,s,s); alertRing.material.opacity=0.3+Math.sin(t*3)*0.12; }
+  },
+  // 15 — fix
+  { t:'The fix needs nuance', d:'You can\'t MUST-pause on any unmute — that breaks the legitimate case of a user clicking unmute. The fix: "If a media element begins playback as inaudible under allowed-muted and becomes audible without transient user activation, the user agent SHOULD pause it." Normative. Activation-aware.',
+    c:[0,4.5,7.5], l:[0,3.2,0],
+    s(){ alertRing.visible=false; unmuteIcon.visible=false; },
+    a(t){ scrGlow.intensity = 0.3+Math.sin(t*1.2)*0.05; }
+  },
+  // 16 — conclusion
+  { t:'Two findings. Both fixable.', d:'A small API. Three enum values. Two gaps the spec authors haven\'t documented. One sentence each to fix. That\'s what a line-by-line review gets you.',
+    c:[0,6.5,15], l:[0,3,0],
+    s(){ hideExtras(); setBadge(''); },
+    a(t){ headM.position.y=2.1+Math.sin(t*1.2)*0.02; scrGlow.intensity=0.3+Math.sin(t)*0.05; }
+  },
+];
+
+function goTo(n) {
+  step = Math.max(0,Math.min(n,S.length-1));
+  const s = S[step];
+  document.getElementById('step-count').textContent = `${step+1} / ${S.length}`;
+  document.getElementById('step-title').textContent = s.t;
+  document.getElementById('step-text').textContent = s.d;
+  document.getElementById('bp').disabled = step===0;
+  document.getElementById('bn').textContent = step<S.length-1?'Next →':'↺ Restart';
+  document.getElementById('progress').style.width = `${((step+1)/S.length)*100}%`;
+  camTP.set(...s.c); camTL.set(...s.l);
+  s.s(); curAnim=s.a;
+}
+function setBadge(type,text=''){const e=document.getElementById('badge');e.className=type;e.textContent=text;}
+
+document.getElementById('bn').onclick=()=>{if(step>=S.length-1)goTo(0);else goTo(step+1);};
+document.getElementById('bp').onclick=()=>goTo(step-1);
+document.addEventListener('keydown',e=>{
+  if(e.key==='ArrowRight'||e.key===' '){e.preventDefault();document.getElementById('bn').click();}
+  if(e.key==='ArrowLeft')document.getElementById('bp').click();
+});
+
+goTo(0);
+
+// ═══════════════════════════════════════
+// RENDER
+// ═══════════════════════════════════════
+
+const clock = new THREE.Clock();
+(function loop(){
+  requestAnimationFrame(loop);
+  const t = clock.getElapsedTime();
+  camera.position.lerp(camTP, 0.03);
+  controls.target.lerp(camTL, 0.03);
+  controls.update();
+  if(curAnim)curAnim(t);
+  torso.scale.x=1+Math.sin(t*1.8)*0.01;
+  torso.scale.z=1+Math.sin(t*1.8)*0.01;
+  renderer.render(scene,camera);
+})();
+
+window.addEventListener('resize',()=>{
+  camera.aspect=innerWidth/innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth,innerHeight);
+});
+</script>
+</body>
+</html>

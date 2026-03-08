@@ -1,0 +1,1282 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Autoplay Policy Detection — Threat Model</title>
+    <style>
+        :root {
+            --ease-smooth: cubic-bezier(0.22, 1, 0.36, 1);
+            --ease-slick: cubic-bezier(0.2, 0.8, 0.2, 1);
+            --tr-fast: 220ms;
+            --tr-med: 420ms;
+            --tr-slow: 560ms;
+        }
+
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box
+        }
+
+        body {
+            background: #07080d;
+            overflow: hidden;
+            font-family: 'SF Mono', 'Fira Code', 'Cascadia Code', monospace;
+            color: #e2e8f0
+        }
+
+        /* ── Renderers ── */
+        #gl {
+            position: fixed;
+            top: 0;
+            left: 0;
+            z-index: 1
+        }
+
+        #css3d {
+            position: fixed;
+            top: 0;
+            left: 0;
+            z-index: 2;
+            pointer-events: none;
+            overflow: hidden
+        }
+
+        /* ── Narration bar ── */
+        #bar {
+            position: fixed;
+            bottom: 0;
+            left: 0;
+            right: 0;
+            z-index: 100;
+            background: linear-gradient(transparent, rgba(7, 8, 13, 0.96) 30%);
+            padding: 60px 0 28px;
+            text-align: center;
+            pointer-events: none;
+        }
+
+        #sn {
+            font-size: 9px;
+            letter-spacing: 3px;
+            text-transform: uppercase;
+            color: #475569;
+            margin-bottom: 5px
+        }
+
+        #st {
+            font-size: 18px;
+            font-weight: 600;
+            color: #f1f5f9;
+            margin-bottom: 5px
+        }
+
+        #sd {
+            font-size: 12px;
+            line-height: 1.75;
+            color: #94a3b8;
+            max-width: 580px;
+            margin: 0 auto;
+            padding: 0 20px
+        }
+
+        /* ── Nav ── */
+        #nav {
+            position: fixed;
+            bottom: 22px;
+            right: 28px;
+            display: flex;
+            gap: 7px;
+            z-index: 110
+        }
+
+        #nav button {
+            background: rgba(15, 23, 42, 0.8);
+            border: 1px solid #1e293b;
+            color: #64748b;
+            padding: 8px 16px;
+            cursor: pointer;
+            font-family: inherit;
+            font-size: 11px;
+            transition: color var(--tr-fast) var(--ease-slick),
+                border-color var(--tr-fast) var(--ease-slick),
+                background-color var(--tr-fast) var(--ease-slick),
+                transform var(--tr-fast) var(--ease-slick),
+                box-shadow var(--tr-fast) var(--ease-slick);
+            backdrop-filter: blur(6px);
+            pointer-events: all;
+            will-change: transform;
+        }
+
+        #nav button:hover {
+            border-color: #3b82f6;
+            color: #93c5fd;
+            transform: translateY(-1px);
+            box-shadow: 0 8px 18px rgba(59, 130, 246, 0.18);
+        }
+
+        #nav button:active {
+            transform: translateY(0);
+            box-shadow: none;
+        }
+
+        #nav button.pr {
+            border-color: #3b82f6;
+            color: #93c5fd
+        }
+
+        #nav button:disabled {
+            opacity: 0.2;
+            cursor: default
+        }
+
+        #pg {
+            position: fixed;
+            bottom: 0;
+            left: 0;
+            height: 2px;
+            background: #3b82f6;
+            transition: width var(--tr-med) var(--ease-smooth);
+            z-index: 120
+        }
+
+        .tag {
+            position: fixed;
+            top: 14px;
+            left: 50%;
+            transform: translateX(-50%);
+            font-size: 9px;
+            letter-spacing: 3px;
+            text-transform: uppercase;
+            color: #252a38;
+            pointer-events: none;
+            z-index: 110
+        }
+
+        #badge {
+            position: fixed;
+            top: 14px;
+            right: 18px;
+            font-size: 9px;
+            letter-spacing: 2px;
+            text-transform: uppercase;
+            padding: 4px 10px;
+            border: 1px solid transparent;
+            transition: opacity var(--tr-med) var(--ease-smooth),
+                transform var(--tr-med) var(--ease-smooth),
+                border-color var(--tr-med) var(--ease-smooth),
+                color var(--tr-med) var(--ease-smooth),
+                background-color var(--tr-med) var(--ease-smooth);
+            pointer-events: none;
+            z-index: 110;
+            opacity: 0;
+            transform: translateY(-4px) scale(0.98);
+            will-change: opacity, transform;
+        }
+
+        #badge.w {
+            opacity: 1;
+            border-color: #f59e0b;
+            color: #fbbf24;
+            background: rgba(245, 158, 11, 0.06);
+            transform: translateY(0) scale(1);
+        }
+
+        #badge.d {
+            opacity: 1;
+            border-color: #ef4444;
+            color: #fca5a5;
+            background: rgba(239, 68, 68, 0.06);
+            transform: translateY(0) scale(1);
+        }
+
+        /* ═══ CSS3D PANELS ═══ */
+        /* These are actual DOM elements placed in 3D space via CSS3DRenderer */
+
+        .panel {
+            opacity: 1;
+            transform: translateY(0) scale(1);
+            font-family: 'SF Mono', 'Fira Code', 'Cascadia Code', monospace;
+            backface-visibility: hidden;
+            -webkit-font-smoothing: antialiased;
+            will-change: opacity, transform, filter;
+        }
+
+        /* ── Browser window ── */
+        .browser {
+            width: 520px;
+            height: 380px;
+            background: #111118;
+            border: 1px solid #2a2a3c;
+            border-radius: 10px;
+            overflow: hidden;
+            box-shadow: 0 20px 60px rgba(0, 0, 0, 0.6);
+        }
+
+        .browser .titlebar {
+            height: 36px;
+            background: #1e1e2e;
+            display: flex;
+            align-items: center;
+            padding: 0 12px;
+            gap: 7px;
+            border-bottom: 1px solid #2a2a3c;
+        }
+
+        .browser .dot {
+            width: 11px;
+            height: 11px;
+            border-radius: 50%
+        }
+
+        .browser .dot.r {
+            background: #ec6a5e
+        }
+
+        .browser .dot.y {
+            background: #f4bf4f
+        }
+
+        .browser .dot.g {
+            background: #61c554
+        }
+
+        .browser .tab {
+            margin-left: 12px;
+            background: #2a2a3c;
+            padding: 4px 14px;
+            border-radius: 5px 5px 0 0;
+            font-size: 10px;
+            color: #8888aa;
+        }
+
+        .browser .addr {
+            height: 28px;
+            background: #16161e;
+            margin: 5px 10px;
+            border-radius: 5px;
+            display: flex;
+            align-items: center;
+            padding: 0 10px;
+            font-size: 9px;
+            color: #6b7280;
+        }
+
+        .browser .page {
+            padding: 10px;
+            flex: 1
+        }
+
+        .browser .hero {
+            background: #1a1f2e;
+            border-radius: 6px;
+            height: 140px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            position: relative;
+            overflow: hidden;
+        }
+
+        .browser .hero .play {
+            width: 36px;
+            height: 36px;
+            background: rgba(255, 255, 255, 0.12);
+            border-radius: 50%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+
+        .browser .hero .play::after {
+            content: '';
+            border-left: 12px solid #fff;
+            border-top: 7px solid transparent;
+            border-bottom: 7px solid transparent;
+            margin-left: 3px;
+        }
+
+        .browser .hero .badge {
+            position: absolute;
+            bottom: 8px;
+            left: 10px;
+            background: #3b82f6;
+            padding: 2px 8px;
+            border-radius: 3px;
+            font-size: 8px;
+            color: #fff;
+            font-weight: 700;
+            letter-spacing: 1px;
+        }
+
+        .browser .sidebar {
+            display: flex;
+            gap: 8px;
+            margin-top: 8px;
+        }
+
+        .browser .audio-card {
+            background: #1a1528;
+            border-radius: 5px;
+            padding: 8px 10px;
+            flex: 1;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        .browser .audio-icon {
+            width: 26px;
+            height: 26px;
+            background: #7c3aed;
+            border-radius: 50%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 10px;
+            color: #fff;
+        }
+
+        .browser .audio-meta {
+            font-size: 8px;
+            color: #a78bfa;
+            line-height: 1.5
+        }
+
+        .browser .audio-meta span {
+            display: block;
+            color: #64748b;
+            font-size: 7px
+        }
+
+        .browser .thumbs {
+            display: flex;
+            gap: 6px;
+            margin-top: 8px
+        }
+
+        .browser .thumb {
+            background: #1e293b;
+            border-radius: 4px;
+            flex: 1;
+            height: 50px
+        }
+
+        /* ── Enum logic box ── */
+        .enum-box {
+            width: 320px;
+            background: #0d1117;
+            border: 1px solid #30363d;
+            border-radius: 8px;
+            box-shadow: 0 15px 50px rgba(0, 0, 0, 0.5);
+            overflow: hidden;
+        }
+
+        .enum-box .header {
+            background: #161b22;
+            padding: 8px 14px;
+            font-size: 9px;
+            color: #8b949e;
+            border-bottom: 1px solid #21262d;
+            display: flex;
+            align-items: center;
+            gap: 6px;
+        }
+
+        .enum-box .header::before {
+            content: '⚙';
+            font-size: 11px
+        }
+
+        .enum-box pre {
+            padding: 14px;
+            margin: 0;
+            font-size: 12px;
+            line-height: 2;
+            font-family: inherit;
+        }
+
+        .enum-box .kw {
+            color: #ff7b72
+        }
+
+        .enum-box .ty {
+            color: #c9d1d9
+        }
+
+        .enum-box .v1 {
+            color: #7ee787
+        }
+
+        .enum-box .v2 {
+            color: #e3b341
+        }
+
+        .enum-box .v3 {
+            color: #f85149
+        }
+
+        .enum-box .enum-opt {
+            cursor: pointer;
+            border-radius: 3px;
+            transition: background-color var(--tr-fast) var(--ease-slick),
+                box-shadow var(--tr-fast) var(--ease-slick);
+        }
+
+        .enum-box .enum-opt:hover {
+            background: rgba(148, 163, 184, 0.08);
+            box-shadow: 0 0 0 1px rgba(148, 163, 184, 0.22) inset;
+        }
+
+        .enum-box .enum-opt:focus-visible {
+            outline: 1px solid #60a5fa;
+            outline-offset: 2px;
+        }
+
+        .enum-box .enum-opt.sel:not(.hl) {
+            box-shadow: 0 0 0 1px rgba(96, 165, 250, 0.35) inset;
+            background: rgba(59, 130, 246, 0.08);
+        }
+
+        .enum-box .hl {
+            background: rgba(255, 255, 255, 0.04);
+            display: inline-block;
+            width: 100%;
+            padding: 1px 0;
+            border-left: 2px solid currentColor;
+            padding-left: 8px;
+            margin-left: -14px;
+            width: calc(100% + 14px)
+        }
+
+        .enum-box .hint {
+            padding: 0 14px 12px;
+            font-size: 9px;
+            color: #64748b;
+            letter-spacing: 0.4px;
+        }
+
+        /* ── Scenario box ── */
+        .scenario {
+            width: 340px;
+            background: rgba(10, 14, 22, 0.95);
+            border: 1px solid #1e293b;
+            border-radius: 8px;
+            padding: 18px 20px;
+            box-shadow: 0 15px 50px rgba(0, 0, 0, 0.5);
+        }
+
+        .scenario .label {
+            font-size: 8px;
+            letter-spacing: 2px;
+            text-transform: uppercase;
+            color: #475569;
+            margin-bottom: 8px;
+        }
+
+        .scenario h3 {
+            font-size: 14px;
+            font-weight: 600;
+            margin-bottom: 8px
+        }
+
+        .scenario p {
+            font-size: 11px;
+            line-height: 1.7;
+            color: #94a3b8
+        }
+
+        .scenario .tag-pill {
+            display: inline-block;
+            padding: 2px 8px;
+            border-radius: 3px;
+            font-size: 9px;
+            margin-top: 10px;
+            font-weight: 600;
+        }
+
+        /* ── Threat panel ── */
+        .threat-panel {
+            width: 420px;
+            background: rgba(10, 8, 16, 0.95);
+            border: 1px solid rgba(239, 68, 68, 0.2);
+            border-radius: 8px;
+            padding: 20px 22px;
+            box-shadow: 0 15px 50px rgba(0, 0, 0, 0.5), 0 0 30px rgba(239, 68, 68, 0.05);
+        }
+
+        .threat-panel .label {
+            font-size: 8px;
+            letter-spacing: 2px;
+            text-transform: uppercase;
+            color: #ef4444;
+            margin-bottom: 8px;
+        }
+
+        .threat-panel h3 {
+            font-size: 14px;
+            font-weight: 600;
+            color: #fca5a5;
+            margin-bottom: 8px
+        }
+
+        .threat-panel p {
+            font-size: 11px;
+            line-height: 1.7;
+            color: #94a3b8
+        }
+
+        .threat-panel .fix {
+            margin-top: 12px;
+            padding: 10px 12px;
+            background: rgba(34, 197, 94, 0.06);
+            border: 1px solid rgba(34, 197, 94, 0.15);
+            border-radius: 4px;
+        }
+
+        .threat-panel .fix .label {
+            color: #22c55e
+        }
+
+        .threat-panel .fix code {
+            font-size: 10px;
+            color: #86efac;
+            line-height: 1.6
+        }
+
+        /* ── Ghost browser ── */
+        .ghost-browser {
+            width: 320px;
+            height: 240px;
+            background: #0f0a1a;
+            border: 1px solid #2d1f5e;
+            border-radius: 8px;
+            overflow: hidden;
+            box-shadow: 0 15px 50px rgba(124, 58, 237, 0.15);
+        }
+
+        .ghost-browser .titlebar {
+            height: 30px;
+            background: #1a1528;
+            display: flex;
+            align-items: center;
+            padding: 0 10px;
+            gap: 6px;
+            border-bottom: 1px solid #2d1f5e;
+        }
+
+        .ghost-browser .dot {
+            width: 9px;
+            height: 9px;
+            border-radius: 50%;
+            opacity: 0.5
+        }
+
+        .ghost-browser .incog {
+            margin-left: 8px;
+            font-size: 9px;
+            color: #a78bfa;
+            display: flex;
+            align-items: center;
+            gap: 4px;
+        }
+
+        .ghost-browser .body {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            height: calc(100% - 30px);
+            flex-direction: column;
+            gap: 8px;
+        }
+
+        .ghost-browser .mask {
+            font-size: 40px;
+            opacity: 0.3
+        }
+
+        .ghost-browser .priv-label {
+            font-size: 10px;
+            color: #7c3aed;
+            opacity: 0.5
+        }
+
+        /* hide/show */
+        .panel {
+            transition: opacity var(--tr-slow) var(--ease-smooth),
+                transform var(--tr-slow) var(--ease-smooth),
+                filter var(--tr-slow) var(--ease-smooth);
+        }
+
+        .panel.hidden {
+            opacity: 0 !important;
+            transform: translateY(8px) scale(0.96) !important;
+            filter: blur(1px) saturate(0.9) !important;
+            pointer-events: none !important
+        }
+
+        @media (prefers-reduced-motion: reduce) {
+            #nav button,
+            #pg,
+            #badge,
+            .panel {
+                transition: none !important;
+            }
+        }
+    </style>
+</head>
+
+<body>
+
+    <canvas id="gl"></canvas>
+    <div id="css3d"></div>
+
+    <div class="tag">Autoplay Policy Detection — Threat Model</div>
+    <div id="badge"></div>
+
+    <div id="bar">
+        <div id="sn"></div>
+        <div id="st"></div>
+        <div id="sd"></div>
+    </div>
+
+    <div id="nav">
+        <button id="bp" disabled>← Back</button>
+        <button id="bn" class="pr">Begin →</button>
+    </div>
+    <div id="pg" style="width:0%"></div>
+
+    <!-- ═══ PANELS (will be placed in 3D via CSS3DRenderer) ═══ -->
+
+    <div id="p-browser" class="panel browser hidden">
+        <div class="titlebar">
+            <div class="dot r"></div>
+            <div class="dot y"></div>
+            <div class="dot g"></div>
+            <div class="tab">example.com</div>
+        </div>
+        <div class="addr">🔒 https://example.com/watch</div>
+        <div class="page">
+            <div class="hero">
+                <div class="play"></div>
+                <div class="badge">AUTOPLAY</div>
+            </div>
+            <div class="sidebar">
+                <div class="audio-card">
+                    <div class="audio-icon">♪</div>
+                    <div class="audio-meta">Now Playing: Ambient Mix<span>Background Audio · Autoplay</span></div>
+                </div>
+            </div>
+            <div class="thumbs">
+                <div class="thumb"></div>
+                <div class="thumb"></div>
+                <div class="thumb"></div>
+            </div>
+        </div>
+    </div>
+
+    <div id="p-enum" class="panel enum-box hidden">
+        <div class="header">Browser Logic</div>
+        <pre><span class="kw">enum</span> <span class="ty">AutoplayPolicy</span> {
+  <span class="v1 enum-opt" id="e-v1" data-policy="allowed">"allowed"</span>,
+  <span class="v2 enum-opt" id="e-v2" data-policy="allowed-muted">"allowed-muted"</span>,
+  <span class="v3 enum-opt" id="e-v3" data-policy="disallowed">"disallowed"</span>
+};</pre>
+        <div class="hint">Click an enum value to play that scenario.</div>
+    </div>
+
+    <div id="p-scenario" class="panel scenario hidden">
+        <div class="label" id="sc-label">Scenario</div>
+        <h3 id="sc-title"></h3>
+        <p id="sc-text"></p>
+        <span class="tag-pill" id="sc-pill"></span>
+    </div>
+
+    <div id="p-ghost" class="panel ghost-browser hidden">
+        <div class="titlebar">
+            <div class="dot r"></div>
+            <div class="dot y"></div>
+            <div class="dot g"></div>
+            <div class="incog">🕵️ Private Browsing</div>
+        </div>
+        <div class="body">
+            <div class="mask">🕵️</div>
+            <div class="priv-label">Incognito Mode</div>
+        </div>
+    </div>
+
+    <div id="p-threat1" class="panel threat-panel hidden">
+        <div class="label">⚠ Threat — IT2</div>
+        <h3>Private Browsing Mode Detection</h3>
+        <p>The spec claims the API "does not allow an origin to detect if users are in private browsing mode." But the
+            questionnaire hedges: "Unless the user agent implements something specially." <strong
+                style="color:#fca5a5">No normative requirement prevents divergent results across modes.</strong></p>
+        <div class="fix">
+            <div class="label">Proposed Fix</div>
+            <code>"A user agent MUST NOT return different AutoplayPolicy values for the same origin based solely on whether the context is in private browsing mode."</code>
+        </div>
+    </div>
+
+    <div id="p-threat2" class="panel threat-panel hidden">
+        <div class="label">⚠ Threat — IT5</div>
+        <h3>Mute-then-Unmute Circumvention</h3>
+        <p>The spec's Introduction teaches the pattern: detect "allowed-muted", play muted, then unmute
+            programmatically. The <strong style="color:#fca5a5">only defense is in a non-normative Note</strong> — zero
+            conformance weight.</p>
+        <div class="fix">
+            <div class="label">Proposed Fix</div>
+            <code>"If a media element begins playback as inaudible under allowed-muted and becomes audible without transient user activation, the user agent SHOULD pause it."</code>
+        </div>
+    </div>
+
+    <script type="importmap">
+{ "imports": {
+    "three": "./node_modules/three/build/three.module.js",
+    "three/addons/": "./node_modules/three/examples/jsm/"
+} }
+</script>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { CSS3DRenderer, CSS3DObject } from 'three/addons/renderers/CSS3DRenderer.js';
+
+        // ═══════════════════════════════════════
+        // RENDERERS + CAMERA
+        // ═══════════════════════════════════════
+
+        const W = innerWidth, H = innerHeight;
+        const camera = new THREE.PerspectiveCamera(40, W / H, 0.1, 300);
+        camera.position.set(0, 6, 30);
+
+        // WebGL (background, 3D objects)
+        const gl = new THREE.WebGLRenderer({ canvas: document.getElementById('gl'), antialias: true });
+        gl.setSize(W, H);
+        gl.setPixelRatio(Math.min(devicePixelRatio, 2));
+        gl.setClearColor(0x07080d);
+        gl.shadowMap.enabled = true;
+
+        // CSS3D (HTML panels)
+        const css = new CSS3DRenderer();
+        css.setSize(W, H);
+        document.getElementById('css3d').appendChild(css.domElement);
+
+        const scene = new THREE.Scene();
+        scene.fog = new THREE.FogExp2(0x07080d, 0.008);
+
+        // Lights
+        scene.add(new THREE.AmbientLight(0x1a2040, 2));
+        const dl = new THREE.DirectionalLight(0x4477aa, 0.6);
+        dl.position.set(8, 14, 10);
+        dl.castShadow = true;
+        dl.shadow.mapSize.set(512, 512);
+        scene.add(dl);
+
+        // Ground
+        const flr = new THREE.Mesh(
+            new THREE.PlaneGeometry(80, 80),
+            new THREE.MeshStandardMaterial({ color: 0x090b12, metalness: 0.85, roughness: 0.5 })
+        );
+        flr.rotation.x = -Math.PI / 2; flr.receiveShadow = true;
+        scene.add(flr);
+        scene.add(new THREE.GridHelper(80, 80, 0x0f131e, 0x0b0e16));
+
+        // ═══════════════════════════════════════
+        // USER FIGURE
+        // ═══════════════════════════════════════
+
+        const uMat = new THREE.MeshPhongMaterial({ color: 0x06b6d4, emissive: 0x06b6d4, emissiveIntensity: 0.25 });
+        const userG = new THREE.Group();
+        const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.45, 1.4, 6), uMat);
+        torso.position.y = 1.1; torso.castShadow = true; userG.add(torso);
+        const headM = new THREE.Mesh(new THREE.SphereGeometry(0.3, 8, 8), uMat);
+        headM.position.y = 2.1; headM.castShadow = true; userG.add(headM);
+        userG.position.set(-14, 0, 0);
+        scene.add(userG);
+
+        // user label
+        const uLabel = makeSprite('User', '#06b6d4');
+        uLabel.position.set(-14, 3, 0);
+        uLabel.scale.set(3, 0.75, 1);
+        scene.add(uLabel);
+
+        function makeSprite(text, color) {
+            const c = document.createElement('canvas');
+            c.width = 256; c.height = 64;
+            const ctx = c.getContext('2d');
+            ctx.font = 'bold 28px monospace';
+            ctx.textAlign = 'center';
+            ctx.fillStyle = 'rgba(0,0,0,0.5)';
+            ctx.fillText(text, 130, 38);
+            ctx.fillStyle = color;
+            ctx.fillText(text, 128, 36);
+            const tex = new THREE.CanvasTexture(c);
+            return new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false }));
+        }
+
+        // ═══════════════════════════════════════
+        // CSS3D OBJECTS (placing HTML in 3D)
+        // ═══════════════════════════════════════
+
+        const S3D = 0.015; // scale: 1 CSS px = 0.015 three.js units
+
+        function place(id, x, y, z) {
+            const el = document.getElementById(id);
+            const obj = new CSS3DObject(el);
+            obj.position.set(x, y, z);
+            obj.scale.set(S3D, S3D, S3D);
+            scene.add(obj);
+            return { el, obj };
+        }
+
+        const pBrowser = place('p-browser', -5.5, 4.2, 0);
+        const pEnum = place('p-enum', 3, 6.8, 0);
+        const pScenario = place('p-scenario', 10, 6.8, 0);
+        const pGhost = place('p-ghost', 10, 4, 0);
+        const pThreat1 = place('p-threat1', 10, 6.8, 0);
+        const pThreat2 = place('p-threat2', 10, 6.8, 0);
+
+        // ═══════════════════════════════════════
+        // ARROWS (Three.js curves + particles)
+        // ═══════════════════════════════════════
+
+        const arrowMat = c => new THREE.LineBasicMaterial({ color: c, transparent: true, opacity: 0.25 });
+        const dotMat = c => new THREE.MeshBasicMaterial({ color: c });
+
+        function makeArrow(pts, color, visible = false) {
+            const curve = new THREE.QuadraticBezierCurve3(...pts.map(p => new THREE.Vector3(...p)));
+            const line = new THREE.Line(
+                new THREE.BufferGeometry().setFromPoints(curve.getPoints(30)),
+                arrowMat(color)
+            );
+            line.visible = visible;
+            scene.add(line);
+
+            const dot = new THREE.Mesh(new THREE.SphereGeometry(0.08, 8, 8), dotMat(color));
+            const glow = new THREE.PointLight(color, 0.3, 2);
+            dot.add(glow);
+            dot.visible = visible;
+            scene.add(dot);
+
+            // arrowhead label
+            const endPt = pts[2];
+            const lbl = makeSprite('→', '#' + color.toString(16).padStart(6, '0'));
+            lbl.position.set(...endPt);
+            lbl.scale.set(1.5, 0.6, 1);
+            lbl.visible = visible;
+            scene.add(lbl);
+
+            return { line, dot, glow, curve, lbl };
+        }
+
+        // Arrow 1: User → Browser
+        const a1 = makeArrow(
+            [[-12.5, 2, 0], [-9, 3.5, 0], [-7.5, 4, 0]],
+            0x06b6d4
+        );
+        // Arrow 2: Browser → Enum
+        const a2 = makeArrow(
+            [[-3, 5, 0], [0, 6, 0], [1.5, 6.5, 0]],
+            0xf59e0b
+        );
+        // Arrow 3: Enum → Scenario
+        const a3 = makeArrow(
+            [[4.5, 6.8, 0], [7, 6.8, 0], [8.5, 6.8, 0]],
+            0x3b82f6
+        );
+        // Arrow 4: Scenario → back to browser (return)
+        const a4 = makeArrow(
+            [[8.5, 5.5, 0], [2, 3, 0], [-3, 3.5, 0]],
+            0x22c55e
+        );
+        // Arrow 5: Enum → Ghost browser (threat 1)
+        const a5 = makeArrow(
+            [[4.5, 6, 0], [7, 5, 0], [8.5, 4.2, 0]],
+            0xef4444
+        );
+
+        const allArrows = [a1, a2, a3, a4, a5];
+
+        // Number labels for arrows
+        function makeNumLabel(num, x, y, z) {
+            const sp = makeSprite(String(num), '#475569');
+            sp.position.set(x, y, z);
+            sp.scale.set(1.5, 0.6, 1);
+            sp.visible = false;
+            scene.add(sp);
+            return sp;
+        }
+        const numLabels = [
+            makeNumLabel(1, -10, 3.8, 0),
+            makeNumLabel(2, -1, 6.2, 0),
+            makeNumLabel(3, 6.5, 7.3, 0),
+            makeNumLabel(4, 2, 3.5, 0),
+        ];
+
+        // ═══════════════════════════════════════
+        // STEP DEFINITIONS
+        // ═══════════════════════════════════════
+
+        let step = -1;
+        let camTP = new THREE.Vector3(0, 6, 30);
+        let camTL = new THREE.Vector3(0, 4, 0);
+        let curAnim = null;
+
+        function hideAllPanels() {
+            ['p-browser', 'p-enum', 'p-scenario', 'p-ghost', 'p-threat1', 'p-threat2'].forEach(id => {
+                document.getElementById(id).classList.add('hidden');
+            });
+            allArrows.forEach(a => { a.line.visible = false; a.dot.visible = false; a.lbl.visible = false; });
+            numLabels.forEach(n => n.visible = false);
+            clearHighlights();
+            setBadge('');
+        }
+
+        function showPanel(id) { document.getElementById(id).classList.remove('hidden'); }
+        function showArrow(a) { a.line.visible = true; a.dot.visible = true; a.lbl.visible = true; }
+
+        function clearHighlights() {
+            document.querySelectorAll('.enum-box .hl').forEach(el => el.classList.remove('hl'));
+        }
+        function hlEnum(cls) {
+            clearHighlights();
+            if (cls) document.getElementById(cls).classList.add('hl');
+        }
+
+        function setScenario(label, title, text, pillColor, pillText) {
+            document.getElementById('sc-label').textContent = label;
+            document.getElementById('sc-title').textContent = title;
+            document.getElementById('sc-text').textContent = text;
+            const pill = document.getElementById('sc-pill');
+            pill.textContent = pillText;
+            pill.style.background = pillColor + '15';
+            pill.style.color = pillColor;
+            pill.style.border = '1px solid ' + pillColor + '33';
+        }
+
+        function setBadge(t, txt = '') {
+            const b = document.getElementById('badge');
+            b.className = t; b.textContent = txt;
+        }
+
+        const POLICY_TO_STEP = Object.freeze({
+            'allowed': 3,
+            'allowed-muted': 4,
+            'disallowed': 5
+        });
+        const STEP_TO_POLICY = Object.freeze({
+            3: 'allowed',
+            4: 'allowed-muted',
+            5: 'disallowed'
+        });
+        const enumOptions = [...document.querySelectorAll('.enum-opt')];
+
+        function syncEnumSelectionForStep(currentStep) {
+            const activePolicy = STEP_TO_POLICY[currentStep];
+            enumOptions.forEach(el => {
+                const isActive = el.dataset.policy === activePolicy;
+                el.classList.toggle('sel', isActive);
+                el.setAttribute('aria-pressed', isActive ? 'true' : 'false');
+            });
+        }
+
+        function bindEnumScenarioControls() {
+            enumOptions.forEach(el => {
+                el.setAttribute('role', 'button');
+                el.setAttribute('tabindex', '0');
+                el.setAttribute('aria-pressed', 'false');
+
+                const playPolicyScenario = () => {
+                    const targetStep = POLICY_TO_STEP[el.dataset.policy];
+                    if (typeof targetStep === 'number') goTo(targetStep);
+                };
+
+                el.addEventListener('click', playPolicyScenario);
+                el.addEventListener('keydown', e => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        playPolicyScenario();
+                    }
+                });
+            });
+        }
+
+        const STEPS = [
+            // 0: User opens browser
+            {
+                t: 'A user visits a website', d: 'Someone opens a streaming site. The page has a hero video and a background audio player — both tagged for autoplay. The developer wants them to start playing the moment the page loads, no click needed.',
+                c: [-4, 5, 24], l: [-4, 4, 0],
+                setup() {
+                    hideAllPanels();
+                    showPanel('p-browser');
+                    showArrow(a1);
+                    numLabels[0].visible = true;
+                },
+                anim(t) {
+                    a1.dot.position.copy(a1.curve.getPoint((t * 0.4) % 1));
+                }
+            },
+            // 1: The query
+            {
+                t: 'The page asks: "Can I autoplay?"', d: 'The page\'s JavaScript calls navigator.getAutoplayPolicy(). This crosses a trust boundary — the web page is reaching into the browser\'s policy engine. The browser needs to make a decision.',
+                c: [0, 6, 24], l: [0, 5.5, 0],
+                setup() {
+                    hideAllPanels();
+                    showPanel('p-browser');
+                    showPanel('p-enum');
+                    showArrow(a1); showArrow(a2);
+                    numLabels[0].visible = true; numLabels[1].visible = true;
+                },
+                anim(t) {
+                    a2.dot.position.copy(a2.curve.getPoint((t * 0.4) % 1));
+                }
+            },
+            // 2: The enum
+            {
+                t: 'Three possible answers', d: 'The spec defines exactly three return values — not a boolean, a tri-state. That middle value, "allowed-muted", reveals the shape of the browser\'s policy. Not just yes or no, but how restrictive.',
+                c: [3, 7, 20], l: [3, 6.5, 0],
+                setup() {
+                    hideAllPanels();
+                    showPanel('p-browser');
+                    showPanel('p-enum');
+                    showArrow(a1); showArrow(a2);
+                    numLabels[0].visible = true; numLabels[1].visible = true;
+                },
+                anim() { }
+            },
+            // 3: "allowed"
+            {
+                t: 'Scenario: "allowed"', d: 'The browser says: everything plays. Audio, video, loud or quiet — no restrictions for this site. Maybe the user hasn\'t changed any settings, or the site has high engagement.',
+                c: [6, 7, 22], l: [6, 6.8, 0],
+                setup() {
+                    hideAllPanels();
+                    showPanel('p-browser');
+                    showPanel('p-enum');
+                    showPanel('p-scenario');
+                    showArrow(a1); showArrow(a2); showArrow(a3);
+                    numLabels[0].visible = true; numLabels[1].visible = true; numLabels[2].visible = true;
+                    hlEnum('e-v1');
+                    setScenario('Result', '"allowed"',
+                        'All media may autoplay freely. The page starts the video and audio without waiting for user interaction. This is the simplest case.',
+                        '#22c55e', '✓ Play everything');
+                },
+                anim(t) { a3.dot.position.copy(a3.curve.getPoint((t * 0.4) % 1)); }
+            },
+            // 4: "allowed-muted"
+            {
+                t: 'Scenario: "allowed-muted"', d: 'Play if you want — but no sound. The page learns something specific: the browser has a partial-block policy. "Inaudible" means volume=0, muted=true, or no audio track. Two of those are origin-controllable.',
+                c: [6, 7, 22], l: [6, 6.8, 0],
+                setup() {
+                    hideAllPanels();
+                    showPanel('p-browser');
+                    showPanel('p-enum');
+                    showPanel('p-scenario');
+                    showArrow(a1); showArrow(a2); showArrow(a3);
+                    numLabels[0].visible = true; numLabels[1].visible = true; numLabels[2].visible = true;
+                    hlEnum('e-v2');
+                    setScenario('Result', '"allowed-muted"',
+                        'Only inaudible media may autoplay. The page can set video.muted = true and play, or show a muted video with an unmute button. This middle state reveals the policy shape — not just yes/no.',
+                        '#f59e0b', '⚡ Silent playback only');
+                },
+                anim(t) { a3.dot.position.copy(a3.curve.getPoint((t * 0.4) % 1)); }
+            },
+            // 5: "disallowed"
+            {
+                t: 'Scenario: "disallowed"', d: 'Nothing autoplays. Calling play() without a user gesture returns a rejected promise with NotAllowedError. The page should show a poster image, display a play button, or skip loading the resource entirely to save bandwidth.',
+                c: [6, 7, 22], l: [6, 6.8, 0],
+                setup() {
+                    hideAllPanels();
+                    showPanel('p-browser');
+                    showPanel('p-enum');
+                    showPanel('p-scenario');
+                    showArrow(a1); showArrow(a2); showArrow(a3);
+                    numLabels[0].visible = true; numLabels[1].visible = true; numLabels[2].visible = true;
+                    hlEnum('e-v3');
+                    setScenario('Result', '"disallowed"',
+                        'Total block. No autoplay of any kind. The page skips media downloads to save bandwidth and CPU, shows a static poster. This is the most restrictive policy.',
+                        '#ef4444', '✕ No autoplay');
+                },
+                anim(t) { a3.dot.position.copy(a3.curve.getPoint((t * 0.4) % 1)); }
+            },
+            // 6: What the spec got right
+            {
+                t: 'What the spec got right', d: 'This is genuinely useful. Before this API, developers called play() and caught failures. For AudioContext, there was no way to check at all. The API enables graceful degradation — skip downloads, show posters, save bandwidth. Real value.',
+                c: [0, 6, 26], l: [0, 5, 0],
+                setup() {
+                    hideAllPanels();
+                    showPanel('p-browser');
+                    showPanel('p-enum');
+                    showArrow(a1); showArrow(a2); showArrow(a4);
+                    numLabels[0].visible = true; numLabels[1].visible = true; numLabels[3].visible = true;
+                },
+                anim(t) { a4.dot.position.copy(a4.curve.getPoint((t * 0.3) % 1)); }
+            },
+            // 7: Transition to threats
+            {
+                t: 'Now — what can go wrong?', d: 'We reviewed every normative line of this spec, cross-referenced the PING privacy review from February 2023, and stress-tested every finding. Two threats survived the gauntlet that haven\'t been documented in any existing issue.',
+                c: [0, 6, 26], l: [0, 5, 0],
+                setup() {
+                    hideAllPanels();
+                    showPanel('p-browser');
+                    showPanel('p-enum');
+                    showArrow(a1); showArrow(a2);
+                    numLabels[0].visible = true; numLabels[1].visible = true;
+                    setBadge('w', '⚠ Entering threat analysis');
+                },
+                anim() { }
+            },
+            // 8: Threat 1 — private browsing
+            {
+                t: 'Threat #1 — Private Browsing Detection', d: 'The browser window on the left returns "disallowed." A private browsing window on the right might return "allowed." Same origin, same conditions — different mode, different answer. The page now knows which mode it\'s in.',
+                c: [4, 5.5, 24], l: [4, 5, 0],
+                setup() {
+                    hideAllPanels();
+                    showPanel('p-browser');
+                    showPanel('p-enum');
+                    showPanel('p-ghost');
+                    showArrow(a2); showArrow(a5);
+                    setBadge('d', '⚠ IT2: Private mode detection');
+                },
+                anim(t) {
+                    a5.dot.position.copy(a5.curve.getPoint((t * 0.35) % 1));
+                }
+            },
+            // 9: Threat 1 — detail
+            {
+                t: 'The spec contradicts itself', d: 'Section 4 claims: "does not allow detection of private browsing mode." The questionnaire says: "Unless the user agent implements something specially which would return different answers." No normative requirement prevents this. One sentence fixes it.',
+                c: [8, 6.5, 22], l: [8, 6, 0],
+                setup() {
+                    hideAllPanels();
+                    showPanel('p-browser');
+                    showPanel('p-enum');
+                    showPanel('p-ghost');
+                    showPanel('p-threat1');
+                    showArrow(a2); showArrow(a5);
+                    setBadge('d', '⚠ IT2: Private mode detection');
+                    // reposition threat1 panel
+                    pThreat1.obj.position.set(14, 6.8, 0);
+                },
+                anim() { }
+            },
+            // 10: Threat 2 — circumvention
+            {
+                t: 'Threat #2 — The Circumvention Loop', d: 'The spec\'s Introduction explicitly teaches: detect "allowed-muted", swap to muted media, keep playing. The examples demonstrate it. Start muted, call play(), then set muted=false. Sound blasts. User preference bypassed.',
+                c: [4, 6.5, 22], l: [4, 6, 0],
+                setup() {
+                    hideAllPanels();
+                    showPanel('p-browser');
+                    showPanel('p-enum');
+                    showArrow(a2); showArrow(a3);
+                    hlEnum('e-v2');
+                    showPanel('p-scenario');
+                    setScenario('Attack Pattern', 'Start muted → Unmute',
+                        '1. Detect "allowed-muted"\n2. Set video.muted = true\n3. Call play() — succeeds\n4. Set video.muted = false\n5. Sound blasts — preference bypassed',
+                        '#ef4444', '⚠ User preference circumvented');
+                    setBadge('d', '⚠ IT5: Mute-then-unmute');
+                },
+                anim(t) { a3.dot.position.copy(a3.curve.getPoint((t * 0.35) % 1)); }
+            },
+            // 11: Threat 2 — detail
+            {
+                t: 'The defense is non-normative', d: '§2.2.2 has a Note: "it is recommended to pause that media element." But Notes carry zero conformance weight per the Conformance section. The spec teaches the attack and makes the defense optional. The fix needs transient user activation awareness.',
+                c: [8, 6.5, 22], l: [8, 6, 0],
+                setup() {
+                    hideAllPanels();
+                    showPanel('p-browser');
+                    showPanel('p-enum');
+                    showArrow(a2); showArrow(a3);
+                    hlEnum('e-v2');
+                    showPanel('p-threat2');
+                    pThreat2.obj.position.set(12, 6.8, 0);
+                    setBadge('d', '⚠ IT5: Mute-then-unmute');
+                },
+                anim() { }
+            },
+            // 12: Conclusion
+            {
+                t: 'Two findings. Both fixable.', d: 'A small API. Three enum values. Two gaps nobody documented yet. One normative sentence each to fix. That\'s what a line-by-line review gets you.',
+                c: [0, 6, 28], l: [0, 5, 0],
+                setup() {
+                    hideAllPanels();
+                    showPanel('p-browser');
+                    showPanel('p-enum');
+                    showArrow(a1); showArrow(a2);
+                    numLabels[0].visible = true; numLabels[1].visible = true;
+                    setBadge('');
+                },
+                anim() { }
+            },
+        ];
+
+        // ═══════════════════════════════════════
+        // NAVIGATION
+        // ═══════════════════════════════════════
+
+        function goTo(n) {
+            step = Math.max(0, Math.min(n, STEPS.length - 1));
+            const s = STEPS[step];
+            document.getElementById('sn').textContent = `${step + 1} / ${STEPS.length}`;
+            document.getElementById('st').textContent = s.t;
+            document.getElementById('sd').textContent = s.d;
+            document.getElementById('bp').disabled = step === 0;
+            document.getElementById('bn').textContent = step < STEPS.length - 1 ? 'Next →' : '↺ Restart';
+            document.getElementById('pg').style.width = `${((step + 1) / STEPS.length) * 100}%`;
+            camTP.set(...s.c);
+            camTL.set(...s.l);
+            s.setup();
+            syncEnumSelectionForStep(step);
+            curAnim = s.anim;
+        }
+
+        document.getElementById('bn').onclick = () => { if (step >= STEPS.length - 1) goTo(0); else goTo(step + 1); };
+        document.getElementById('bp').onclick = () => goTo(step - 1);
+        document.addEventListener('keydown', e => {
+            if (e.key === 'ArrowRight' || e.key === ' ') { e.preventDefault(); document.getElementById('bn').click(); }
+            if (e.key === 'ArrowLeft') document.getElementById('bp').click();
+        });
+
+        bindEnumScenarioControls();
+        goTo(0);
+
+        // ═══════════════════════════════════════
+        // RENDER LOOP
+        // ═══════════════════════════════════════
+
+        const clock = new THREE.Clock();
+
+        (function loop() {
+            requestAnimationFrame(loop);
+            const t = clock.getElapsedTime();
+
+            // smooth camera
+            camera.position.lerp(camTP, 0.035);
+            const lookTarget = new THREE.Vector3().copy(camTL);
+            // we can't lerp lookAt directly, so adjust controls target
+            camera.lookAt(
+                camera.position.x + (camTL.x - camera.position.x) * 0.5,
+                camera.position.y + (camTL.y - camera.position.y) * 0.5 - 1,
+                0
+            );
+
+            // step animation
+            if (curAnim) curAnim(t);
+
+            // ambient: user breathing
+            torso.scale.x = 1 + Math.sin(t * 1.8) * 0.01;
+            torso.scale.z = 1 + Math.sin(t * 1.8) * 0.01;
+            headM.position.y = 2.1 + Math.sin(t * 1.5) * 0.02;
+
+            gl.render(scene, camera);
+            css.render(scene, camera);
+        })();
+
+        window.addEventListener('resize', () => {
+            camera.aspect = innerWidth / innerHeight;
+            camera.updateProjectionMatrix();
+            gl.setSize(innerWidth, innerHeight);
+            css.setSize(innerWidth, innerHeight);
+        });
+    </script>
+</body>
+
+</html>

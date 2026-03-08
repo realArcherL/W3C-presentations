@@ -1,0 +1,612 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Autoplay Policy Detection — Threat Landscape</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { background: #06080f; overflow: hidden; font-family: 'SF Mono','Fira Code','Cascadia Code',monospace; color: #e2e8f0; }
+  canvas { display: block; }
+
+  #hud-title {
+    position: fixed; top: 24px; left: 50%; transform: translateX(-50%);
+    font-size: 11px; letter-spacing: 3px; text-transform: uppercase;
+    color: #64748b; pointer-events: none; white-space: nowrap;
+    text-shadow: 0 0 20px rgba(100,116,139,0.3);
+  }
+  #hud-hint {
+    position: fixed; top: 52px; left: 50%; transform: translateX(-50%);
+    font-size: 10px; color: #475569; pointer-events: none;
+  }
+
+  /* ── Info Panel ── */
+  #panel {
+    position: fixed; top: 0; right: 0; width: 380px; height: 100%;
+    background: rgba(8,12,21,0.92); border-left: 1px solid rgba(100,140,255,0.15);
+    backdrop-filter: blur(12px); transform: translateX(100%);
+    transition: transform 0.35s cubic-bezier(0.4,0,0.2,1);
+    padding: 32px 28px; overflow-y: auto; z-index: 100;
+  }
+  #panel.open { transform: translateX(0); }
+  #panel-close {
+    position: absolute; top: 16px; right: 16px; background: none; border: 1px solid #334155;
+    color: #94a3b8; width: 28px; height: 28px; cursor: pointer; font-size: 14px;
+    display: flex; align-items: center; justify-content: center; transition: all 0.2s;
+  }
+  #panel-close:hover { border-color: #ef4444; color: #ef4444; }
+  #panel h2 { font-size: 15px; font-weight: 600; color: #f1f5f9; margin-bottom: 4px; }
+  #panel .type-badge {
+    display: inline-block; font-size: 9px; letter-spacing: 1.5px; text-transform: uppercase;
+    padding: 3px 8px; border-radius: 3px; margin-bottom: 16px;
+  }
+  #panel .desc { font-size: 12px; line-height: 1.7; color: #94a3b8; margin-bottom: 20px; }
+  #panel .section-label {
+    font-size: 9px; letter-spacing: 2px; text-transform: uppercase;
+    color: #64748b; margin-bottom: 8px; border-bottom: 1px solid #1e293b; padding-bottom: 6px;
+  }
+  #panel .threat-item {
+    background: rgba(239,68,68,0.06); border: 1px solid rgba(239,68,68,0.15);
+    padding: 10px 12px; margin-bottom: 8px; font-size: 11px; line-height: 1.6;
+  }
+  #panel .threat-item strong { color: #fca5a5; }
+  #panel .flow-item { font-size: 11px; color: #64748b; padding: 3px 0; }
+  #panel .flow-item span { color: #94a3b8; }
+
+  /* ── Tour Bar ── */
+  #tour {
+    position: fixed; bottom: 0; left: 0; right: 0;
+    background: rgba(8,12,21,0.92); border-top: 1px solid rgba(100,140,255,0.12);
+    backdrop-filter: blur(12px); padding: 20px 32px;
+    transition: transform 0.35s ease; z-index: 90;
+  }
+  #tour.hidden { transform: translateY(100%); }
+  #tour-step { font-size: 9px; letter-spacing: 2px; color: #475569; text-transform: uppercase; margin-bottom: 6px; }
+  #tour-title { font-size: 15px; font-weight: 600; color: #e2e8f0; margin-bottom: 6px; }
+  #tour-text { font-size: 12px; line-height: 1.7; color: #94a3b8; max-width: 700px; }
+  #tour-nav { position: absolute; right: 32px; top: 50%; transform: translateY(-50%); display: flex; gap: 8px; }
+  #tour-nav button {
+    background: rgba(30,41,59,0.8); border: 1px solid #334155; color: #94a3b8;
+    padding: 8px 16px; cursor: pointer; font-family: inherit; font-size: 11px;
+    transition: all 0.2s; letter-spacing: 0.5px;
+  }
+  #tour-nav button:hover { border-color: #3b82f6; color: #e2e8f0; }
+  #tour-nav button.primary { border-color: #3b82f6; color: #93c5fd; }
+
+  #start-tour {
+    position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%);
+    background: rgba(15,23,42,0.8); border: 1px solid #334155; color: #94a3b8;
+    padding: 10px 24px; cursor: pointer; font-family: inherit; font-size: 11px;
+    letter-spacing: 1px; text-transform: uppercase; transition: all 0.2s; z-index: 80;
+  }
+  #start-tour:hover { border-color: #3b82f6; color: #93c5fd; }
+  #start-tour.hidden { display: none; }
+
+  /* ── Legend ── */
+  #legend {
+    position: fixed; top: 24px; left: 24px; font-size: 10px; color: #475569; z-index: 50;
+  }
+  #legend div { display: flex; align-items: center; gap: 6px; margin-bottom: 4px; }
+  #legend .dot { width: 8px; height: 8px; border-radius: 50%; }
+</style>
+</head>
+<body>
+
+<div id="hud-title">Autoplay Policy Detection API — Threat Landscape</div>
+<div id="hud-hint">Click any element to inspect · Scroll to zoom · Drag to orbit</div>
+
+<div id="legend">
+  <div><span class="dot" style="background:#3b82f6"></span> Browser</div>
+  <div><span class="dot" style="background:#f59e0b"></span> 1P Page</div>
+  <div><span class="dot" style="background:#a855f7"></span> 3P iframe</div>
+  <div><span class="dot" style="background:#22c55e"></span> Server</div>
+  <div><span class="dot" style="background:#06b6d4"></span> Entity</div>
+  <div><span class="dot" style="background:#14b8a6"></span> Data Store</div>
+</div>
+
+<div id="panel">
+  <button id="panel-close">×</button>
+  <div id="panel-content"></div>
+</div>
+
+<div id="tour" class="hidden">
+  <div id="tour-step"></div>
+  <div id="tour-title"></div>
+  <div id="tour-text"></div>
+  <div id="tour-nav">
+    <button id="tour-prev">← Prev</button>
+    <button id="tour-next" class="primary">Next →</button>
+    <button id="tour-close">✕</button>
+  </div>
+</div>
+<button id="start-tour">▶ Guided Tour</button>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "./node_modules/three/build/three.module.js",
+    "three/addons/": "./node_modules/three/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+// ═══════════════════════════════════════════════════════════════
+// DATA
+// ═══════════════════════════════════════════════════════════════
+
+const BOUNDARIES = [
+  { id:'C1', label:'C1: Web Browser',       pos:[0,0.15,-5],   size:[18,0.3,9],  color:0x3b82f6 },
+  { id:'C2', label:'C2: 1P Web Page',       pos:[-6,0.15,5],   size:[10,0.3,6],  color:0xf59e0b },
+  { id:'C3', label:'C3: 3P iframe',         pos:[6,0.15,5],    size:[7,0.3,6],   color:0xa855f7 },
+  { id:'C4', label:'C4: Web Server',        pos:[0,0.15,14],   size:[8,0.3,4],   color:0x22c55e },
+];
+
+const NODES = [
+  // Entities
+  { id:'E1', label:'User',              type:'entity',  pos:[0,5,-12],     color:0x06b6d4, h:0.9,
+    desc:'The human. Configures autoplay prefs in browser settings. Performs clicks and gestures that change activation state. The spec treats them as a black box.',
+    threats:[], flows:['F1'] },
+  { id:'E2', label:'Developer',         type:'entity',  pos:[-8,4,10],     color:0x06b6d4, h:0.7,
+    desc:'Authors the page JavaScript that calls getAutoplayPolicy(). Design-time actor — their code runs at runtime as P3.',
+    threats:[], flows:['F14'] },
+  // C1: Browser
+  { id:'P1', label:'Browser Process',   type:'process', pos:[-5,1.1,-6],   color:0x3b82f6, h:1.4,
+    desc:'Renders pages, executes JS, manages the Navigator object, processes user input, updates user activation state.',
+    threats:[], flows:['F1','F2','F3','F9'] },
+  { id:'P2', label:'Policy Engine',     type:'process', pos:[3,1.5,-6],    color:0x3b82f6, h:2.2,
+    desc:'The heart of this API. Implementation-specific engine that evaluates autoplay policy by reading persistent config (S1) and session state (S2). Returns one of three enum values. The spec does NOT standardize how this engine works — only its output.',
+    threats:['IT2','IT5'], flows:['F4','F5','F6','F7','F10','F11'] },
+  { id:'S1', label:'Persistent Config',  type:'store',  pos:[-5,0.9,-3],   color:0x14b8a6, h:1.0,
+    desc:'Browser-level autoplay preferences, site allowlists, engagement scores. Persists across sessions. This is the state that makes the API a potential fingerprint bit — it\'s stable and user-specific.',
+    threats:['IT2'], flows:['F2','F4'] },
+  { id:'S2', label:'Session State',      type:'store',  pos:[3,0.9,-3],    color:0x14b8a6, h:1.0,
+    desc:'Ephemeral state: user activation flags (sticky/transient), per-element blessings, and — in some implementations — cross-tab media activity. Resets on session end.',
+    threats:[], flows:['F3','F5'] },
+  // C2: 1P Page
+  { id:'P3', label:'Page JavaScript',   type:'process', pos:[-8,1.2,5],    color:0xf59e0b, h:1.6,
+    desc:'The origin\'s JS code. Calls navigator.getAutoplayPolicy() with either a type string ("mediaelement"/"audiocontext"), an HTMLMediaElement, or an AudioContext. Receives the tri-state result and makes content decisions.',
+    threats:['IT5'], flows:['F6','F7','F8','F12','F13'] },
+  { id:'P4', label:'Media Elements',    type:'process', pos:[-4.5,0.9,5],  color:0xf59e0b, h:1.0,
+    desc:'HTMLMediaElement instances (video/audio) and AudioContext instances on the page. The targets of play/mute/volume decisions made by P3 based on the policy result.',
+    threats:['IT5'], flows:['F8','F9'] },
+  // C3: 3P iframe
+  { id:'P5', label:'3P JavaScript',     type:'process', pos:[6,1.0,5],     color:0xa855f7, h:1.2,
+    desc:'Third-party iframe JS. Has its own Navigator object and can independently call getAutoplayPolicy(). The spec makes NO distinction between 1P and 3P contexts — same API, same access.',
+    threats:[], flows:['F10','F11'] },
+  // C4: Server
+  { id:'P6', label:'Server Process',    type:'process', pos:[0,1.1,14],    color:0x22c55e, h:1.4,
+    desc:'Serves the page, scripts, and media resources. Receives conditional resource requests — the page may skip media downloads entirely if autoplay is disallowed.',
+    threats:[], flows:['F12','F13'] },
+];
+
+const FLOWS = [
+  { id:'F1',  from:'E1', to:'P1',  label:'Gestures & Prefs',            color:0x06b6d4 },
+  { id:'F2',  from:'P1', to:'S1',  label:'Preference Writes',           color:0x3b82f6 },
+  { id:'F3',  from:'P1', to:'S2',  label:'Activation State Updates',    color:0x3b82f6 },
+  { id:'F4',  from:'S1', to:'P2',  label:'Read Persistent Config',      color:0x14b8a6 },
+  { id:'F5',  from:'S2', to:'P2',  label:'Read Session State',          color:0x14b8a6 },
+  { id:'F6',  from:'P3', to:'P2',  label:'getAutoplayPolicy() query',   color:0xfbbf24, key:true },
+  { id:'F7',  from:'P2', to:'P3',  label:'allowed | allowed-muted | disallowed', color:0xfbbf24, key:true },
+  { id:'F8',  from:'P3', to:'P4',  label:'play / mute / skip',          color:0xf59e0b },
+  { id:'F9',  from:'P4', to:'P1',  label:'play() result',               color:0xf59e0b },
+  { id:'F10', from:'P5', to:'P2',  label:'3P getAutoplayPolicy()',      color:0xa855f7 },
+  { id:'F11', from:'P2', to:'P5',  label:'3P Policy Result',            color:0xa855f7 },
+  { id:'F12', from:'P3', to:'P6',  label:'Resource Request',            color:0x22c55e },
+  { id:'F13', from:'P6', to:'P3',  label:'Media Content',               color:0x22c55e },
+];
+
+const THREATS = {
+  IT2: { id:'IT2', title:'Private Browsing Mode Detection', severity:'Medium',
+    desc:'The spec claims the API cannot detect private mode but provides no normative guarantee. If an implementation returns different policy values in private vs. normal mode, F7 becomes a detection vector. The questionnaire answer even hedges: "Unless the user agent implements something specially."',
+    response:'Reduce — implementations SHOULD ensure consistent results across browsing modes.' },
+  IT5: { id:'IT5', title:'Mute-then-Unmute Circumvention', severity:'Medium',
+    desc:'The spec Introduction explicitly teaches the detect-and-circumvent pattern. The only defense — pausing media that becomes audible after starting muted — lives in a non-normative Note. An implementation that ignores it is fully conformant.',
+    response:'Reduce — upgrade the pause-on-unmute guidance from non-normative RECOMMENDED to normative SHOULD.' },
+};
+
+const TOUR = [
+  { title:'The Threat Landscape',
+    text:'This is the Autoplay Policy Detection API — a small read-only API that lets websites ask: "am I allowed to autoplay media?" Three possible answers. One trust boundary crossing. And a few things nobody wrote down in the Security Considerations.',
+    cam:[28,20,28], target:[0,1,2], highlight:[] },
+  { title:'The User',
+    text:'It starts here. The user configures their browser\'s autoplay preferences — maybe they hate auto-playing videos. They click. They interact. Every gesture updates the browser\'s internal activation state.',
+    cam:[4,10,-16], target:[0,3,-10], highlight:['E1','P1','S1'] },
+  { title:'The Decision Engine',
+    text:'Deep in the browser sits the Policy Engine (P2). It reads persistent user preferences (S1) and ephemeral session state (S2) — activation flags, element blessings — and produces a verdict. The spec does NOT standardize how this engine works. Only its output format.',
+    cam:[10,8,-10], target:[2,1,-5], highlight:['P2','S1','S2'] },
+  { title:'The Query',
+    text:'A website calls navigator.getAutoplayPolicy(). This is the key flow — F6. It crosses the trust boundary between the web page (C2) and the browser (C1). The query can ask about a media type ("mediaelement" or "audiocontext") or a specific element.',
+    cam:[-12,8,0], target:[-2,1,-1], highlight:['P3','P2','F6'] },
+  { title:'The Response',
+    text:'Three possible return values flow back via F7: "allowed", "allowed-muted", or "disallowed". This is where information leaks from the browser to the page. The tri-state reveals the shape of the UA\'s policy, not just a yes/no.',
+    cam:[-6,6,2], target:[-4,1,3], highlight:['P2','P3','F7'] },
+  { title:'Third Parties',
+    text:'Here\'s the thing: third-party iframes can independently query the same API. The spec says "it does not distinguish" between 1P and 3P contexts. Same method, same access, same information. No Permissions Policy integration (Issue #27).',
+    cam:[14,8,6], target:[6,1,5], highlight:['C3','P5','F10','F11'] },
+  { title:'Threat: Private Mode Detection',
+    text:'The spec claims it can\'t detect private browsing. But there\'s no normative requirement ensuring consistent results across modes. If a browser is more restrictive in incognito, the return value changes — and that\'s a detection signal. Their own questionnaire hedges on this.',
+    cam:[8,12,-8], target:[0,1,-5], highlight:['S1','P2'], threat:'IT2' },
+  { title:'Threat: The Circumvention Loop',
+    text:'The spec\'s Introduction explicitly describes detecting "allowed-muted" and swapping to muted media. The examples demonstrate it. But the only defense against start-muted-then-unmute? A non-normative Note. Not a MUST. Not even a SHOULD. Zero conformance weight.',
+    cam:[-12,8,6], target:[-5,1,5], highlight:['P3','P4','F7','F8'], threat:'IT5' },
+];
+
+// ═══════════════════════════════════════════════════════════════
+// SCENE
+// ═══════════════════════════════════════════════════════════════
+
+const scene = new THREE.Scene();
+scene.fog = new THREE.FogExp2(0x06080f, 0.012);
+
+const camera = new THREE.PerspectiveCamera(50, innerWidth/innerHeight, 0.1, 200);
+camera.position.set(50, 35, 50);
+
+const renderer = new THREE.WebGLRenderer({ antialias:true, alpha:false });
+renderer.setSize(innerWidth, innerHeight);
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setClearColor(0x06080f);
+document.body.prepend(renderer.domElement);
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.dampingFactor = 0.06;
+controls.target.set(0, 1, 2);
+controls.minDistance = 8;
+controls.maxDistance = 60;
+controls.maxPolarAngle = Math.PI * 0.48;
+
+// Lights
+scene.add(new THREE.AmbientLight(0x1a2744, 1.2));
+const dirLight = new THREE.DirectionalLight(0x4488cc, 0.6);
+dirLight.position.set(10, 20, 10);
+scene.add(dirLight);
+const fillLight = new THREE.DirectionalLight(0x223355, 0.3);
+fillLight.position.set(-10, 10, -10);
+scene.add(fillLight);
+
+// Ground grid
+const grid = new THREE.GridHelper(80, 80, 0x0f1a2e, 0x0a1220);
+scene.add(grid);
+const groundGeo = new THREE.PlaneGeometry(80, 80);
+const groundMat = new THREE.MeshStandardMaterial({ color:0x070b14, metalness:0.9, roughness:0.6 });
+const ground = new THREE.Mesh(groundGeo, groundMat);
+ground.rotation.x = -Math.PI/2;
+ground.position.y = -0.01;
+scene.add(ground);
+
+// Ambient particles
+const starCount = 400;
+const starPos = new Float32Array(starCount * 3);
+for (let i = 0; i < starCount * 3; i++) starPos[i] = (Math.random()-0.5) * 70;
+const starGeo = new THREE.BufferGeometry();
+starGeo.setAttribute('position', new THREE.BufferAttribute(starPos, 3));
+const stars = new THREE.Points(starGeo, new THREE.PointsMaterial({ size:0.08, color:0x3b5998, transparent:true, opacity:0.5 }));
+scene.add(stars);
+
+// ═══════════════════════════════════════════════════════════════
+// BUILD OBJECTS
+// ═══════════════════════════════════════════════════════════════
+
+const meshMap = {};       // id -> mesh (for raycasting)
+const nodeDataMap = {};   // id -> node data
+const flowParticles = []; // animated particles
+const allMeshes = [];     // for raycasting
+
+// Boundaries
+BOUNDARIES.forEach(b => {
+  const geo = new THREE.BoxGeometry(...b.size);
+  const mat = new THREE.MeshPhongMaterial({ color:b.color, transparent:true, opacity:0.05, emissive:b.color, emissiveIntensity:0.15 });
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.position.set(...b.pos);
+  scene.add(mesh);
+  // wireframe edges
+  const edges = new THREE.LineSegments(new THREE.EdgesGeometry(geo), new THREE.LineBasicMaterial({ color:b.color, transparent:true, opacity:0.25 }));
+  mesh.add(edges);
+  // label
+  const lbl = makeLabel(b.label, b.color);
+  lbl.position.set(b.pos[0], b.pos[1] + b.size[1]/2 + 0.3, b.pos[2] - b.size[2]/2 + 0.5);
+  lbl.scale.set(5, 1.2, 1);
+  scene.add(lbl);
+});
+
+// Nodes
+NODES.forEach(n => {
+  let geo;
+  if (n.type === 'entity')       geo = new THREE.OctahedronGeometry(n.h * 0.6, 0);
+  else if (n.type === 'store')   geo = new THREE.CylinderGeometry(n.h*0.4, n.h*0.4, n.h, 8);
+  else                           geo = new THREE.BoxGeometry(n.h*0.7, n.h, n.h*0.7);
+
+  const mat = new THREE.MeshPhongMaterial({ color:n.color, emissive:n.color, emissiveIntensity:0.35, transparent:true, opacity:0.9 });
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.position.set(...n.pos);
+  scene.add(mesh);
+
+  // glow halo
+  const glowGeo = new THREE.SphereGeometry(n.h * 0.8, 12, 12);
+  const glowMat = new THREE.MeshBasicMaterial({ color:n.color, transparent:true, opacity:0.06 });
+  const glow = new THREE.Mesh(glowGeo, glowMat);
+  mesh.add(glow);
+
+  // point light for key nodes
+  if (['P2','P3','E1'].includes(n.id)) {
+    const pl = new THREE.PointLight(n.color, 0.6, 8);
+    pl.position.set(0, n.h * 0.5, 0);
+    mesh.add(pl);
+  }
+
+  // label sprite
+  const lbl = makeLabel(n.id + ': ' + n.label, '#' + n.color.toString(16).padStart(6,'0'));
+  lbl.position.set(n.pos[0], n.pos[1] + n.h * 0.5 + 0.6, n.pos[2]);
+  lbl.scale.set(3.5, 0.9, 1);
+  scene.add(lbl);
+
+  mesh.userData = { nodeId: n.id };
+  meshMap[n.id] = mesh;
+  nodeDataMap[n.id] = n;
+  allMeshes.push(mesh);
+});
+
+// Flows
+FLOWS.forEach(f => {
+  const fromNode = NODES.find(n => n.id === f.from);
+  const toNode = NODES.find(n => n.id === f.to);
+  if (!fromNode || !toNode) return;
+
+  const start = new THREE.Vector3(...fromNode.pos);
+  const end = new THREE.Vector3(...toNode.pos);
+  const mid = new THREE.Vector3().addVectors(start, end).multiplyScalar(0.5);
+  mid.y += start.distanceTo(end) * 0.15 + 0.5;
+
+  const curve = new THREE.QuadraticBezierCurve3(start, mid, end);
+  const pts = curve.getPoints(40);
+  const lineGeo = new THREE.BufferGeometry().setFromPoints(pts);
+  const opacity = f.key ? 0.25 : 0.1;
+  const line = new THREE.Line(lineGeo, new THREE.LineBasicMaterial({ color:f.color, transparent:true, opacity }));
+  scene.add(line);
+
+  // animated particles along flow
+  for (let i = 0; i < 2; i++) {
+    const pGeo = new THREE.SphereGeometry(f.key ? 0.12 : 0.08, 6, 6);
+    const pMat = new THREE.MeshBasicMaterial({ color:f.color });
+    const pMesh = new THREE.Mesh(pGeo, pMat);
+    scene.add(pMesh);
+    flowParticles.push({ mesh:pMesh, curve, t: i * 0.5, speed: 0.12 + Math.random()*0.06 });
+  }
+});
+
+function makeLabel(text, color = '#ffffff') {
+  const c = document.createElement('canvas');
+  const ctx = c.getContext('2d');
+  c.width = 512; c.height = 96;
+  ctx.clearRect(0, 0, 512, 96);
+  ctx.font = 'bold 28px monospace';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  // shadow for readability
+  ctx.fillStyle = 'rgba(0,0,0,0.7)';
+  ctx.fillText(text, 258, 50);
+  ctx.fillStyle = typeof color === 'string' ? color : '#ffffff';
+  ctx.fillText(text, 256, 48);
+  const tex = new THREE.CanvasTexture(c);
+  const mat = new THREE.SpriteMaterial({ map:tex, transparent:true, opacity:0.8, depthTest:false });
+  return new THREE.Sprite(mat);
+}
+
+// ═══════════════════════════════════════════════════════════════
+// INTERACTION
+// ═══════════════════════════════════════════════════════════════
+
+const raycaster = new THREE.Raycaster();
+const mouse = new THREE.Vector2();
+let hoveredMesh = null;
+
+renderer.domElement.addEventListener('mousemove', e => {
+  mouse.x = (e.clientX / innerWidth) * 2 - 1;
+  mouse.y = -(e.clientY / innerHeight) * 2 + 1;
+});
+
+renderer.domElement.addEventListener('click', e => {
+  raycaster.setFromCamera(mouse, camera);
+  const hits = raycaster.intersectObjects(allMeshes, false);
+  if (hits.length) {
+    const id = hits[0].object.userData.nodeId;
+    if (id) openPanel(id);
+  }
+});
+
+function openPanel(id) {
+  const n = nodeDataMap[id];
+  if (!n) return;
+  const panel = document.getElementById('panel');
+  const content = document.getElementById('panel-content');
+
+  const colorHex = '#' + n.color.toString(16).padStart(6,'0');
+  const typeLabel = n.type.charAt(0).toUpperCase() + n.type.slice(1);
+  const relFlows = FLOWS.filter(f => f.from === id || f.to === id);
+  const relThreats = (n.threats || []).map(t => THREATS[t]).filter(Boolean);
+
+  let html = `<h2>${n.id}: ${n.label}</h2>`;
+  html += `<span class="type-badge" style="border:1px solid ${colorHex}; color:${colorHex}">${typeLabel}</span>`;
+  html += `<p class="desc">${n.desc}</p>`;
+
+  if (relThreats.length) {
+    html += `<div class="section-label">⚠ Associated Threats</div>`;
+    relThreats.forEach(t => {
+      html += `<div class="threat-item"><strong>${t.id}: ${t.title}</strong> [${t.severity}]<br>${t.desc}<br><em style="color:#64748b">${t.response}</em></div>`;
+    });
+  }
+
+  if (relFlows.length) {
+    html += `<div class="section-label" style="margin-top:16px">Data Flows</div>`;
+    relFlows.forEach(f => {
+      const dir = f.from === id ? '→' : '←';
+      const other = f.from === id ? f.to : f.from;
+      html += `<div class="flow-item">${dir} <span>${f.id}: ${f.label}</span> (${other})</div>`;
+    });
+  }
+
+  content.innerHTML = html;
+  panel.classList.add('open');
+}
+
+document.getElementById('panel-close').onclick = () => document.getElementById('panel').classList.remove('open');
+
+// ═══════════════════════════════════════════════════════════════
+// TOUR
+// ═══════════════════════════════════════════════════════════════
+
+let tourActive = false;
+let tourStep = 0;
+let camTarget = null;
+let camLookTarget = null;
+const origEmissive = {};
+
+function startTour() {
+  tourActive = true;
+  tourStep = 0;
+  document.getElementById('tour').classList.remove('hidden');
+  document.getElementById('start-tour').classList.add('hidden');
+  document.getElementById('panel').classList.remove('open');
+  showTourStep();
+}
+
+function showTourStep() {
+  const s = TOUR[tourStep];
+  document.getElementById('tour-step').textContent = `${tourStep+1} / ${TOUR.length}`;
+  document.getElementById('tour-title').textContent = s.title;
+  document.getElementById('tour-text').textContent = s.text;
+  document.getElementById('tour-prev').style.visibility = tourStep > 0 ? 'visible' : 'hidden';
+  document.getElementById('tour-next').textContent = tourStep < TOUR.length-1 ? 'Next →' : 'Finish';
+
+  camTarget = new THREE.Vector3(...s.cam);
+  camLookTarget = new THREE.Vector3(...s.target);
+
+  // highlight relevant elements
+  const hl = s.highlight || [];
+  const isThreat = !!s.threat;
+  NODES.forEach(n => {
+    const mesh = meshMap[n.id];
+    if (!mesh) return;
+    if (!origEmissive[n.id]) origEmissive[n.id] = mesh.material.emissiveIntensity;
+
+    if (hl.length === 0) {
+      mesh.material.emissiveIntensity = origEmissive[n.id];
+      mesh.material.opacity = 0.9;
+    } else if (hl.includes(n.id)) {
+      mesh.material.emissiveIntensity = isThreat ? 0.9 : 0.7;
+      mesh.material.opacity = 1.0;
+      if (isThreat) mesh.material.emissive.set(0xff4444);
+      else mesh.material.emissive.set(n.color);
+    } else {
+      mesh.material.emissiveIntensity = 0.08;
+      mesh.material.opacity = 0.3;
+      mesh.material.emissive.set(n.color);
+    }
+  });
+}
+
+function endTour() {
+  tourActive = false;
+  document.getElementById('tour').classList.add('hidden');
+  document.getElementById('start-tour').classList.remove('hidden');
+  // restore all nodes
+  NODES.forEach(n => {
+    const mesh = meshMap[n.id];
+    if (!mesh) return;
+    mesh.material.emissiveIntensity = origEmissive[n.id] || 0.35;
+    mesh.material.opacity = 0.9;
+    mesh.material.emissive.set(n.color);
+  });
+}
+
+document.getElementById('start-tour').onclick = startTour;
+document.getElementById('tour-close').onclick = endTour;
+document.getElementById('tour-prev').onclick = () => { if (tourStep > 0) { tourStep--; showTourStep(); } };
+document.getElementById('tour-next').onclick = () => {
+  if (tourStep < TOUR.length-1) { tourStep++; showTourStep(); }
+  else endTour();
+};
+document.addEventListener('keydown', e => {
+  if (!tourActive) return;
+  if (e.key === 'ArrowRight' || e.key === ' ') { e.preventDefault(); document.getElementById('tour-next').click(); }
+  if (e.key === 'ArrowLeft') document.getElementById('tour-prev').click();
+  if (e.key === 'Escape') endTour();
+});
+
+// ═══════════════════════════════════════════════════════════════
+// ANIMATION
+// ═══════════════════════════════════════════════════════════════
+
+const clock = new THREE.Clock();
+const introTarget = new THREE.Vector3(26, 18, 26);
+let introPhase = true;
+
+function animate() {
+  requestAnimationFrame(animate);
+  const dt = clock.getDelta();
+  const t = clock.getElapsedTime();
+
+  // intro camera drift
+  if (introPhase) {
+    camera.position.lerp(introTarget, 0.025);
+    if (camera.position.distanceTo(introTarget) < 0.3) introPhase = false;
+  }
+
+  // tour camera
+  if (tourActive && camTarget) {
+    camera.position.lerp(camTarget, 0.03);
+    controls.target.lerp(camLookTarget, 0.03);
+  }
+
+  controls.update();
+
+  // flow particles
+  flowParticles.forEach(p => {
+    p.t = (p.t + p.speed * dt) % 1;
+    const pos = p.curve.getPoint(p.t);
+    p.mesh.position.copy(pos);
+    // pulse opacity
+    p.mesh.material.opacity = 0.5 + Math.sin(p.t * Math.PI) * 0.5;
+  });
+
+  // subtle node pulse
+  NODES.forEach(n => {
+    const mesh = meshMap[n.id];
+    if (!mesh) return;
+    const s = 1 + Math.sin(t * 1.5 + n.pos[0]) * 0.015;
+    mesh.scale.set(s, s, s);
+  });
+
+  // star drift
+  stars.rotation.y += 0.0002;
+  stars.rotation.x += 0.00005;
+
+  // hover detection
+  raycaster.setFromCamera(mouse, camera);
+  const hits = raycaster.intersectObjects(allMeshes, false);
+  if (hoveredMesh && hoveredMesh !== (hits[0]?.object)) {
+    renderer.domElement.style.cursor = 'default';
+    hoveredMesh = null;
+  }
+  if (hits.length && hits[0].object.userData.nodeId) {
+    renderer.domElement.style.cursor = 'pointer';
+    hoveredMesh = hits[0].object;
+  }
+
+  renderer.render(scene, camera);
+}
+
+animate();
+
+window.addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+</script>
+</body>
+</html>

@@ -1,0 +1,839 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Autoplay Policy Detection — The Story</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box
+        }
+
+        body {
+            background: #08090e;
+            overflow: hidden;
+            font-family: 'SF Mono', 'Fira Code', 'Cascadia Code', monospace;
+            color: #e2e8f0
+        }
+
+        canvas {
+            display: block
+        }
+
+        #narration {
+            position: fixed;
+            bottom: 0;
+            left: 0;
+            right: 0;
+            background: linear-gradient(transparent, rgba(8, 9, 14, 0.95) 30%);
+            padding: 80px 0 36px;
+            pointer-events: none;
+            text-align: center;
+            transition: opacity 0.5s;
+            z-index: 50;
+        }
+
+        #narration.hidden {
+            opacity: 0
+        }
+
+        #step-count {
+            font-size: 9px;
+            letter-spacing: 3px;
+            text-transform: uppercase;
+            color: #475569;
+            margin-bottom: 8px
+        }
+
+        #step-title {
+            font-size: 20px;
+            font-weight: 600;
+            color: #f1f5f9;
+            margin-bottom: 8px
+        }
+
+        #step-text {
+            font-size: 13px;
+            line-height: 1.8;
+            color: #94a3b8;
+            max-width: 640px;
+            margin: 0 auto;
+            padding: 0 24px
+        }
+
+        #nav {
+            position: fixed;
+            bottom: 28px;
+            right: 32px;
+            display: flex;
+            gap: 8px;
+            z-index: 60;
+        }
+
+        #nav button {
+            background: rgba(15, 23, 42, 0.7);
+            border: 1px solid #1e293b;
+            color: #64748b;
+            padding: 10px 20px;
+            cursor: pointer;
+            font-family: inherit;
+            font-size: 11px;
+            letter-spacing: 0.5px;
+            transition: all 0.25s;
+            backdrop-filter: blur(8px);
+        }
+
+        #nav button:hover {
+            border-color: #3b82f6;
+            color: #93c5fd
+        }
+
+        #nav button.primary {
+            border-color: #3b82f6;
+            color: #93c5fd
+        }
+
+        #nav button:disabled {
+            opacity: 0.3;
+            cursor: default;
+            border-color: #1e293b;
+            color: #334155
+        }
+
+        #progress {
+            position: fixed;
+            bottom: 0;
+            left: 0;
+            height: 2px;
+            background: #3b82f6;
+            transition: width 0.5s ease;
+            z-index: 70;
+        }
+
+        .tag {
+            position: fixed;
+            top: 20px;
+            left: 50%;
+            transform: translateX(-50%);
+            font-size: 9px;
+            letter-spacing: 3px;
+            text-transform: uppercase;
+            color: #334155;
+            pointer-events: none;
+            z-index: 50;
+        }
+
+        #threat-badge {
+            position: fixed;
+            top: 20px;
+            right: 24px;
+            font-size: 9px;
+            letter-spacing: 2px;
+            text-transform: uppercase;
+            padding: 5px 12px;
+            border: 1px solid transparent;
+            transition: all 0.4s;
+            pointer-events: none;
+            z-index: 50;
+            opacity: 0;
+        }
+
+        #threat-badge.warn {
+            opacity: 1;
+            border-color: #f59e0b;
+            color: #fbbf24;
+            background: rgba(245, 158, 11, 0.08)
+        }
+
+        #threat-badge.danger {
+            opacity: 1;
+            border-color: #ef4444;
+            color: #fca5a5;
+            background: rgba(239, 68, 68, 0.08)
+        }
+    </style>
+</head>
+
+<body>
+
+    <div class="tag">Autoplay Policy Detection — Threat Model</div>
+    <div id="threat-badge"></div>
+
+    <div id="narration">
+        <div id="step-count"></div>
+        <div id="step-title"></div>
+        <div id="step-text"></div>
+    </div>
+
+    <div id="nav">
+        <button id="btn-prev" disabled>← Back</button>
+        <button id="btn-next" class="primary">Begin →</button>
+    </div>
+    <div id="progress" style="width:0%"></div>
+
+    <script type="importmap">
+{
+  "imports": {
+    "three": "./node_modules/three/build/three.module.js",
+    "three/addons/": "./node_modules/three/examples/jsm/"
+  }
+}
+</script>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+        // ═══════════════════════════════════════
+        // RENDERER
+        // ═══════════════════════════════════════
+
+        const scene = new THREE.Scene();
+        scene.fog = new THREE.FogExp2(0x08090e, 0.014);
+        const camera = new THREE.PerspectiveCamera(45, innerWidth / innerHeight, 0.1, 200);
+        camera.position.set(0, 6, 18);
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(innerWidth, innerHeight);
+        renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+        renderer.setClearColor(0x08090e);
+        renderer.shadowMap.enabled = true;
+        renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+        document.body.prepend(renderer.domElement);
+
+        const controls = new OrbitControls(camera, renderer.domElement);
+        controls.enableDamping = true;
+        controls.dampingFactor = 0.05;
+        controls.target.set(0, 3, 0);
+        controls.maxPolarAngle = Math.PI * 0.47;
+        controls.enablePan = false;
+
+        // Lights
+        scene.add(new THREE.AmbientLight(0x1a2040, 1.5));
+        const keyLight = new THREE.DirectionalLight(0x5588bb, 0.8);
+        keyLight.position.set(8, 15, 10);
+        keyLight.castShadow = true;
+        keyLight.shadow.mapSize.set(1024, 1024);
+        keyLight.shadow.camera.near = 1;
+        keyLight.shadow.camera.far = 40;
+        keyLight.shadow.camera.left = -15;
+        keyLight.shadow.camera.right = 15;
+        keyLight.shadow.camera.top = 15;
+        keyLight.shadow.camera.bottom = -15;
+        scene.add(keyLight);
+        const fill = new THREE.DirectionalLight(0x223355, 0.3);
+        fill.position.set(-8, 10, -5);
+        scene.add(fill);
+
+        // Ground
+        const floor = new THREE.Mesh(
+            new THREE.PlaneGeometry(60, 60),
+            new THREE.MeshStandardMaterial({ color: 0x0a0c14, metalness: 0.8, roughness: 0.5 })
+        );
+        floor.rotation.x = -Math.PI / 2;
+        floor.receiveShadow = true;
+        scene.add(floor);
+        scene.add(new THREE.GridHelper(60, 60, 0x111827, 0x0d1117));
+
+        // ═══════════════════════════════════════
+        // MATERIALS
+        // ═══════════════════════════════════════
+
+        function mat(color, emI = 0.3) {
+            return new THREE.MeshPhongMaterial({ color, emissive: color, emissiveIntensity: emI, shininess: 60 });
+        }
+        function glassMat(color, op = 0.2) {
+            return new THREE.MeshPhongMaterial({ color, transparent: true, opacity: op, emissive: color, emissiveIntensity: 0.15, side: THREE.DoubleSide });
+        }
+
+        const COL = {
+            user: 0x06b6d4,
+            chrome: 0x94a3b8,
+            frameDark: 0x334155,
+            screen: 0x0f172a,
+            video: 0x3b82f6,
+            audio: 0xa855f7,
+            engine: 0xf59e0b,
+            green: 0x22c55e,
+            amber: 0xf59e0b,
+            red: 0xef4444,
+            purple: 0x7c3aed,
+            white: 0xffffff,
+        };
+
+        // ═══════════════════════════════════════
+        // BUILD: USER
+        // ═══════════════════════════════════════
+
+        const userGroup = new THREE.Group();
+        const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.35, 0.5, 1.6, 6), mat(COL.user));
+        torso.position.y = 1.2; torso.castShadow = true;
+        userGroup.add(torso);
+        const head = new THREE.Mesh(new THREE.SphereGeometry(0.35, 8, 8), mat(COL.user));
+        head.position.y = 2.35; head.castShadow = true;
+        userGroup.add(head);
+        userGroup.position.set(-6, 0, 0);
+        scene.add(userGroup);
+
+        // ═══════════════════════════════════════
+        // BUILD: BROWSER WINDOW
+        // ═══════════════════════════════════════
+
+        const browserGroup = new THREE.Group();
+
+        function buildFrame(parent, w, h, barH, matFrame) {
+            const t = 0.1;
+            const bars = [
+                [w, t, t, 0, h, 0],
+                [w, t, t, 0, 0, 0],
+                [t, h, t, -w / 2 + t / 2, h / 2, 0],
+                [t, h, t, w / 2 - t / 2, h / 2, 0],
+                [w - 0.2, 0.06, t, 0, h - barH / 2, 0],
+            ];
+            bars.forEach(([sx, sy, sz, px, py, pz]) => {
+                const m = new THREE.Mesh(new THREE.BoxGeometry(sx, sy, sz), matFrame);
+                m.position.set(px, py, pz); m.castShadow = true;
+                parent.add(m);
+            });
+            // address bar
+            const addr = new THREE.Mesh(new THREE.BoxGeometry(w * 0.65, barH * 0.5, 0.05), matFrame);
+            addr.position.set(0, h + barH * 0.15, 0.04);
+            parent.add(addr);
+            // tab
+            const tabMat = new THREE.MeshPhongMaterial({ color: COL.frameDark, emissive: 0x1e293b, emissiveIntensity: 0.2 });
+            const tabMesh = new THREE.Mesh(new THREE.BoxGeometry(w * 0.22, barH * 0.6, 0.05), tabMat);
+            tabMesh.position.set(-w * 0.33, h + barH * 0.25, 0.04);
+            parent.add(tabMesh);
+            // screen bg
+            const scr = new THREE.Mesh(
+                new THREE.PlaneGeometry(w - 0.2, h - 0.1),
+                new THREE.MeshPhongMaterial({ color: COL.screen, emissive: COL.screen, emissiveIntensity: 0.35 })
+            );
+            scr.position.set(0, h / 2, 0.02);
+            parent.add(scr);
+            return scr;
+        }
+
+        const chromeMat = mat(COL.chrome, 0.15);
+        chromeMat.shininess = 90;
+        const screen1 = buildFrame(browserGroup, 7.2, 5, 0.5, chromeMat);
+        browserGroup.position.set(0, 0.5, 0);
+        scene.add(browserGroup);
+
+        // ═══════════════════════════════════════
+        // BUILD: MEDIA ELEMENTS (inside browser)
+        // ═══════════════════════════════════════
+
+        const videoEl = new THREE.Group();
+        const vidBox = new THREE.Mesh(new THREE.BoxGeometry(2.2, 1.5, 0.12), mat(COL.video));
+        vidBox.castShadow = true;
+        videoEl.add(vidBox);
+        // play triangle
+        const triS = new THREE.Shape();
+        triS.moveTo(-0.18, -0.22);
+        triS.lineTo(-0.18, 0.22);
+        triS.lineTo(0.22, 0);
+        triS.closePath();
+        const playIcon = new THREE.Mesh(
+            new THREE.ExtrudeGeometry(triS, { depth: 0.03, bevelEnabled: false }),
+            new THREE.MeshPhongMaterial({ color: COL.white, emissive: COL.white, emissiveIntensity: 0.4 })
+        );
+        playIcon.position.z = 0.05;
+        videoEl.add(playIcon);
+        // label "VIDEO"
+        videoEl.position.set(-1.2, 3.3, 0.1);
+        videoEl.visible = false;
+        browserGroup.add(videoEl);
+
+        const audioEl = new THREE.Group();
+        const audBox = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.65, 0.12), mat(COL.audio));
+        audBox.castShadow = true;
+        audioEl.add(audBox);
+        // speaker icon
+        const spk = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.18, 0.03), mat(COL.white, 0.5));
+        spk.position.z = 0.05;
+        audioEl.add(spk);
+        for (let i = 1; i <= 2; i++) {
+            const arc = new THREE.Mesh(
+                new THREE.TorusGeometry(0.09 * i, 0.018, 4, 8, Math.PI * 0.55),
+                mat(COL.white, 0.4)
+            );
+            arc.position.set(0.07, 0, 0.05);
+            arc.rotation.z = -Math.PI * 0.27;
+            audioEl.add(arc);
+        }
+        audioEl.position.set(1.4, 2.0, 0.1);
+        audioEl.visible = false;
+        browserGroup.add(audioEl);
+
+        // ═══════════════════════════════════════
+        // BUILD: POLICY ENGINE (beneath browser)
+        // ═══════════════════════════════════════
+
+        const engineGroup = new THREE.Group();
+        const engineCore = new THREE.Mesh(new THREE.OctahedronGeometry(0.55, 0), mat(COL.engine, 0.5));
+        engineCore.castShadow = true;
+        engineGroup.add(engineCore);
+        const ring1 = new THREE.Mesh(
+            new THREE.TorusGeometry(0.9, 0.025, 8, 32),
+            new THREE.MeshPhongMaterial({ color: COL.engine, emissive: COL.engine, emissiveIntensity: 0.3, transparent: true, opacity: 0.5 })
+        );
+        ring1.rotation.x = Math.PI * 0.35;
+        engineGroup.add(ring1);
+        const ring2 = ring1.clone();
+        ring2.rotation.x = -Math.PI * 0.2;
+        ring2.rotation.y = Math.PI * 0.5;
+        engineGroup.add(ring2);
+        const eLight = new THREE.PointLight(COL.engine, 0.6, 5);
+        engineGroup.add(eLight);
+        engineGroup.position.set(0, -0.8, 2.5);
+        engineGroup.visible = false;
+        scene.add(engineGroup);
+
+        // ═══════════════════════════════════════
+        // BUILD: QUERY PARTICLE
+        // ═══════════════════════════════════════
+
+        const queryDot = new THREE.Mesh(
+            new THREE.SphereGeometry(0.1, 8, 8),
+            new THREE.MeshBasicMaterial({ color: COL.engine })
+        );
+        const queryGlow = new THREE.PointLight(COL.engine, 0.5, 2);
+        queryDot.add(queryGlow);
+        queryDot.visible = false;
+        scene.add(queryDot);
+
+        // query path curve
+        const qStart = new THREE.Vector3(-1.2, 3.3, 0.3);
+        const qMid = new THREE.Vector3(-0.5, 1.0, 1.5);
+        const qEnd = new THREE.Vector3(0, -0.3, 2.5);
+        const queryCurve = new THREE.QuadraticBezierCurve3(qStart, qMid, qEnd);
+
+        // visible path line
+        const queryPath = new THREE.Line(
+            new THREE.BufferGeometry().setFromPoints(queryCurve.getPoints(30)),
+            new THREE.LineBasicMaterial({ color: COL.engine, transparent: true, opacity: 0.15 })
+        );
+        queryPath.visible = false;
+        scene.add(queryPath);
+
+        // ═══════════════════════════════════════
+        // BUILD: RESULT PILLARS
+        // ═══════════════════════════════════════
+
+        const pillarGroup = new THREE.Group();
+        const pillarInfo = [
+            { label: 'allowed', color: COL.green, x: -2 },
+            { label: 'allowed-muted', color: COL.amber, x: 0 },
+            { label: 'disallowed', color: COL.red, x: 2 },
+        ];
+        const pillarMeshes = [];
+
+        pillarInfo.forEach((p) => {
+            const g = new THREE.Group();
+            const bar = new THREE.Mesh(new THREE.BoxGeometry(0.45, 2, 0.45), mat(p.color, 0.5));
+            bar.castShadow = true;
+            g.add(bar);
+            // top cap - small sphere
+            const cap = new THREE.Mesh(new THREE.SphereGeometry(0.2, 8, 8), mat(p.color, 0.6));
+            cap.position.y = 1.1;
+            g.add(cap);
+            const pl = new THREE.PointLight(p.color, 0.3, 3);
+            pl.position.y = 1.2;
+            g.add(pl);
+            g.position.set(p.x, 0, 5);
+            pillarMeshes.push(g);
+            pillarGroup.add(g);
+        });
+        pillarGroup.visible = false;
+        scene.add(pillarGroup);
+
+        // ═══════════════════════════════════════
+        // BUILD: GHOST BROWSER (private mode)
+        // ═══════════════════════════════════════
+
+        const ghostGroup = new THREE.Group();
+        const ghostMat = mat(COL.purple, 0.35);
+        ghostMat.shininess = 90;
+        buildFrame(ghostGroup, 5.5, 4, 0.4, ghostMat);
+        // incognito hat
+        const brim = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.06, 0.08), mat(COL.purple, 0.5));
+        brim.position.set(0, 4.7, 0.04);
+        ghostGroup.add(brim);
+        const crown = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.28, 0.07), mat(COL.purple, 0.5));
+        crown.position.set(0, 4.9, 0.04);
+        ghostGroup.add(crown);
+        // mask (two circles and a band)
+        const maskBand = new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.15, 0.04), mat(COL.purple, 0.6));
+        maskBand.position.set(0, 4.45, 0.06);
+        ghostGroup.add(maskBand);
+        const eyeL = new THREE.Mesh(new THREE.SphereGeometry(0.1, 8, 8), mat(COL.purple, 0.6));
+        eyeL.position.set(-0.2, 4.45, 0.08);
+        ghostGroup.add(eyeL);
+        const eyeR = eyeL.clone();
+        eyeR.position.x = 0.2;
+        ghostGroup.add(eyeR);
+
+        ghostGroup.position.set(7.5, 0.5, 0);
+        ghostGroup.visible = false;
+        scene.add(ghostGroup);
+
+        // result cubes for threat 1
+        const t1cubeNormal = new THREE.Mesh(new THREE.BoxGeometry(0.35, 0.35, 0.35), mat(COL.red, 0.6));
+        t1cubeNormal.position.set(0, 2.5, 0.3);
+        t1cubeNormal.visible = false;
+        browserGroup.add(t1cubeNormal);
+
+        const t1cubePrivate = new THREE.Mesh(new THREE.BoxGeometry(0.35, 0.35, 0.35), mat(COL.green, 0.6));
+        t1cubePrivate.position.set(0, 2.0, 0.3);
+        t1cubePrivate.visible = false;
+        ghostGroup.add(t1cubePrivate);
+
+        // "≠" connector between the two
+        const neqLine1 = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.04, 0.04), mat(COL.red, 0.7));
+        neqLine1.position.set(3.75, 3.4, 0.3);
+        neqLine1.visible = false;
+        scene.add(neqLine1);
+        const neqLine2 = neqLine1.clone();
+        neqLine2.position.y = 3.2;
+        scene.add(neqLine2);
+        const neqSlash = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.04, 0.04), mat(COL.red, 0.7));
+        neqSlash.position.set(3.75, 3.3, 0.3);
+        neqSlash.rotation.z = Math.PI * 0.4;
+        neqSlash.visible = false;
+        scene.add(neqSlash);
+
+        // ═══════════════════════════════════════
+        // BUILD: THREAT 2 - MUTE/UNMUTE
+        // ═══════════════════════════════════════
+
+        // mute slash icon
+        const muteSlash = new THREE.Group();
+        const slashBar = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.05, 0.03), mat(COL.red, 0.7));
+        slashBar.rotation.z = Math.PI * 0.4;
+        muteSlash.add(slashBar);
+        muteSlash.position.set(-1.2, 4.3, 0.25);
+        muteSlash.visible = false;
+        browserGroup.add(muteSlash);
+
+        // expanding alert ring
+        const alertRing = new THREE.Mesh(
+            new THREE.TorusGeometry(0.7, 0.035, 8, 24),
+            new THREE.MeshPhongMaterial({ color: COL.red, emissive: COL.red, emissiveIntensity: 0.7, transparent: true, opacity: 0.6 })
+        );
+        alertRing.position.set(-1.2, 3.3, 0.25);
+        alertRing.visible = false;
+        browserGroup.add(alertRing);
+
+        // sound wave arcs (for unmute moment)
+        const soundWaves = [];
+        for (let i = 0; i < 3; i++) {
+            const wave = new THREE.Mesh(
+                new THREE.TorusGeometry(0.25 + i * 0.2, 0.02, 4, 12, Math.PI * 0.5),
+                new THREE.MeshPhongMaterial({ color: COL.red, emissive: COL.red, emissiveIntensity: 0.5, transparent: true, opacity: 0.6 })
+            );
+            wave.position.set(-0.1, 3.3, 0.3);
+            wave.rotation.z = -Math.PI * 0.25;
+            wave.visible = false;
+            browserGroup.add(wave);
+            soundWaves.push(wave);
+        }
+
+        // ═══════════════════════════════════════
+        // STORY
+        // ═══════════════════════════════════════
+
+        let step = -1;
+        let camTP = new THREE.Vector3(0, 6, 18);
+        let camTL = new THREE.Vector3(0, 3, 0);
+        let curAnim = null;
+
+        function hideAll() {
+            videoEl.visible = false;
+            audioEl.visible = false;
+            engineGroup.visible = false;
+            queryDot.visible = false;
+            queryPath.visible = false;
+            pillarGroup.visible = false;
+            ghostGroup.visible = false;
+            t1cubeNormal.visible = false;
+            t1cubePrivate.visible = false;
+            neqLine1.visible = false;
+            neqLine2.visible = false;
+            neqSlash.visible = false;
+            muteSlash.visible = false;
+            alertRing.visible = false;
+            soundWaves.forEach(w => w.visible = false);
+            setBadge('');
+        }
+
+        const STEPS = [
+            // 0
+            {
+                title: 'A user opens their browser',
+                text: 'Someone sits down and opens a web page. Nothing unusual. The browser renders the page — HTML, CSS, JavaScript all doing their thing.',
+                cam: [-8, 5, 10], look: [-2, 3, 0],
+                setup() { hideAll(); },
+                anim(t) { head.position.y = 2.35 + Math.sin(t * 1.5) * 0.03; }
+            },
+            // 1
+            {
+                title: 'The page has media',
+                text: 'This page has a video player and an audio element. The developer wants them to autoplay — start playing the moment the page loads. No click required. But will the browser allow it?',
+                cam: [0, 4.5, 6], look: [0, 3.2, 0],
+                setup() { videoEl.visible = true; audioEl.visible = true; },
+                anim(t) {
+                    videoEl.position.y = 3.3 + Math.sin(t * 2) * 0.06;
+                    audioEl.position.y = 2.0 + Math.sin(t * 2 + 1) * 0.05;
+                }
+            },
+            // 2
+            {
+                title: '"Can I autoplay?"',
+                text: 'The page\'s JavaScript calls navigator.getAutoplayPolicy(). A simple question that crosses a trust boundary — from the web page\'s world into the browser\'s internals. Watch it travel.',
+                cam: [-3, 3, 6], look: [0, 1.5, 1.5],
+                setup() { engineGroup.visible = true; queryDot.visible = true; queryPath.visible = true; },
+                anim(t) {
+                    engineCore.rotation.y = t * 0.8;
+                    ring1.rotation.z = t * 0.3;
+                    ring2.rotation.z = -t * 0.25;
+                    const phase = (t * 0.5) % 1;
+                    const pt = queryCurve.getPoint(phase);
+                    queryDot.position.copy(pt);
+                    queryGlow.intensity = 0.3 + Math.sin(phase * Math.PI) * 0.5;
+                }
+            },
+            // 3
+            {
+                title: 'The engine decides',
+                text: 'Under the hood, the browser\'s policy engine checks: What are the user\'s preferences? Has the user interacted with this page? What\'s the engagement score? The spec doesn\'t define HOW — only that it must return one of three values.',
+                cam: [0, 1, 7.5], look: [0, 0.3, 4],
+                setup() { pillarGroup.visible = true; pillarMeshes.forEach(p => p.scale.y = 0.01); },
+                anim(t) {
+                    engineCore.rotation.y = t * 1.2;
+                    ring1.rotation.z = t * 0.4;
+                    pillarMeshes.forEach(p => { p.scale.y = Math.min(p.scale.y + 0.015, 1); });
+                }
+            },
+            // 4
+            {
+                title: 'Three possible answers',
+                text: '"allowed" — play everything. "allowed-muted" — play, but only silent. "disallowed" — nothing autoplays. That middle value is the interesting one. It doesn\'t just say yes or no — it reveals the shape of the browser\'s policy.',
+                cam: [0, 2.5, 8.5], look: [0, 0.5, 5],
+                setup() { },
+                anim(t) {
+                    pillarMeshes.forEach((p, i) => {
+                        p.children[0].position.y = Math.sin(t * 1.2 + i * 1.5) * 0.12;
+                        p.children[2].intensity = 0.3 + Math.sin(t * 2 + i) * 0.15;
+                    });
+                }
+            },
+            // 5
+            {
+                title: 'What the spec got right',
+                text: 'This is genuinely useful. Before this API, developers had to call play() and wait for it to fail — a rejected promise, a broken UI. For AudioContext, there was no way to check at all. The API lets pages degrade gracefully. Real value.',
+                cam: [3, 5.5, 8], look: [0, 3, 0],
+                setup() { },
+                anim(t) { videoEl.position.y = 3.3 + Math.sin(t * 1.5) * 0.04; }
+            },
+            // 6
+            {
+                title: 'Now — what can go wrong?',
+                text: 'We reviewed this spec line by line. Ran every claim in the Security section against the W3C\'s own questionnaire. Cross-referenced the PING review from February 2023. Two issues survived the gauntlet that haven\'t been raised yet.',
+                cam: [0, 6, 12], look: [0, 2.5, 0],
+                setup() { setBadge('warn', '⚠ Entering threat analysis'); },
+                anim(t) {
+                    engineCore.rotation.y = t;
+                    eLight.intensity = 0.6 + Math.sin(t * 3) * 0.2;
+                }
+            },
+            // 7
+            {
+                title: 'Threat #1 — Private Browsing Detection',
+                text: 'Section 4 claims: "It does not allow an origin to detect if users are in private browsing mode." Their own questionnaire immediately contradicts this: "Unless the user agent implements something specially which would return different answers." No normative requirement prevents it.',
+                cam: [4, 5, 8], look: [3, 3, 0],
+                setup() {
+                    setBadge('danger', '⚠ IT2: Private browsing detection');
+                    ghostGroup.visible = true; ghostGroup.scale.set(0.01, 0.01, 0.01);
+                },
+                anim(t) {
+                    const s = Math.min(ghostGroup.scale.x + 0.018, 1);
+                    ghostGroup.scale.set(s, s, s);
+                }
+            },
+            // 8
+            {
+                title: 'Two windows. Two answers.',
+                text: 'Normal window returns "disallowed" — the user blocked autoplay. Private window returns "allowed" — different policy in incognito. The page now knows which mode it\'s in. One API call. Zero guardrails in the spec.',
+                cam: [3.5, 4, 8], look: [3.5, 2.8, 0],
+                setup() {
+                    t1cubeNormal.visible = true; t1cubePrivate.visible = true;
+                    neqLine1.visible = true; neqLine2.visible = true; neqSlash.visible = true;
+                },
+                anim(t) {
+                    t1cubeNormal.rotation.y = t * 0.8;
+                    t1cubePrivate.rotation.y = -t * 0.8;
+                    const flash = 0.4 + Math.sin(t * 3) * 0.3;
+                    t1cubeNormal.material.emissiveIntensity = flash;
+                    t1cubePrivate.material.emissiveIntensity = flash;
+                }
+            },
+            // 9
+            {
+                title: 'The fix is one sentence',
+                text: '"A user agent MUST NOT return different AutoplayPolicy values for the same origin based solely on whether the context is in private browsing mode." One normative requirement. Currently missing. The Web Platform Design Principles already say: don\'t expose private mode to sites.',
+                cam: [4, 5.5, 10], look: [3, 3, 0],
+                setup() { },
+                anim(t) {
+                    t1cubeNormal.rotation.y = t * 0.4;
+                    t1cubePrivate.rotation.y = -t * 0.4;
+                }
+            },
+            // 10
+            {
+                title: 'Threat #2 — The Circumvention Loop',
+                text: 'Now look at the browser again. The spec\'s own Introduction says: developers can "replace audible media with inaudible media to keep media playing." The examples demonstrate it. The spec is teaching the workaround as a feature.',
+                cam: [-2, 5, 5], look: [-1, 3.5, 0],
+                setup() {
+                    hideAll(); videoEl.visible = true; audioEl.visible = true;
+                    engineGroup.visible = true; pillarGroup.visible = true;
+                    setBadge('danger', '⚠ IT5: Mute-then-unmute circumvention');
+                },
+                anim(t) { videoEl.position.y = 3.3 + Math.sin(t * 2) * 0.04; }
+            },
+            // 11
+            {
+                title: 'Start muted. Then unmute.',
+                text: 'Page detects "allowed-muted." Sets video.muted = true. Calls play(). Video starts silently. Then immediately: video.muted = false. Sound blasts. The user\'s preference — "no auto-playing audio" — is bypassed in two lines of code.',
+                cam: [-2, 4.5, 4.5], look: [-1.2, 3.5, 0],
+                setup() { muteSlash.visible = true; },
+                anim(t) {
+                    const cycle = (t * 0.4) % 3;
+                    if (cycle > 1.5) {
+                        // unmute moment — alert
+                        muteSlash.visible = false;
+                        alertRing.visible = true;
+                        soundWaves.forEach((w, i) => { w.visible = true; w.material.opacity = Math.max(0, 0.6 - ((cycle - 1.5) * 0.4 + i * 0.1)); });
+                        const s = 1 + (cycle - 1.5) * 0.6;
+                        alertRing.scale.set(s, s, s);
+                        alertRing.material.opacity = Math.max(0, 0.6 - (cycle - 1.5) * 0.35);
+                    } else {
+                        // muted phase
+                        muteSlash.visible = true;
+                        alertRing.visible = false;
+                        alertRing.scale.set(1, 1, 1);
+                        alertRing.material.opacity = 0.6;
+                        soundWaves.forEach(w => w.visible = false);
+                        slashBar.material.emissiveIntensity = 0.5 + Math.sin(t * 4) * 0.3;
+                    }
+                }
+            },
+            // 12
+            {
+                title: 'A non-normative Note',
+                text: 'The spec\'s only defense? A Note in §2.2.2: "it is recommended for a user agent to pause that media element." But per the Conformance section, Notes are non-normative. A browser that ignores this recommendation is fully conformant. The spec teaches the attack and makes the defense optional.',
+                cam: [-1, 3, 6.5], look: [-1, 2.5, 0],
+                setup() { muteSlash.visible = false; },
+                anim(t) {
+                    alertRing.visible = true;
+                    const s = 1 + Math.sin(t * 2) * 0.15;
+                    alertRing.scale.set(s, s, s);
+                    alertRing.material.opacity = 0.35 + Math.sin(t * 3) * 0.15;
+                    soundWaves.forEach((w, i) => {
+                        w.visible = true;
+                        w.material.opacity = 0.3 + Math.sin(t * 2 + i) * 0.15;
+                    });
+                }
+            },
+            // 13
+            {
+                title: 'The fix needs nuance',
+                text: 'You can\'t just MUST-pause on any unmute — that breaks the case where a user clicks an unmute button. The fix: "If a media element begins playback as inaudible under allowed-muted and becomes audible without transient user activation, the user agent SHOULD pause it." Normative. Activation-aware.',
+                cam: [0, 5, 8], look: [0, 3, 0],
+                setup() { alertRing.visible = false; soundWaves.forEach(w => w.visible = false); },
+                anim(t) { videoEl.position.y = 3.3 + Math.sin(t * 1.2) * 0.04; }
+            },
+            // 14
+            {
+                title: 'Two findings. Both fixable.',
+                text: 'A small API. Three enum values. Two gaps nobody documented yet. One sentence each to fix. That\'s what a line-by-line review gets you.',
+                cam: [0, 7, 14], look: [0, 2.5, 0],
+                setup() {
+                    hideAll();
+                    videoEl.visible = true; audioEl.visible = true;
+                    engineGroup.visible = true; pillarGroup.visible = true;
+                },
+                anim(t) {
+                    engineCore.rotation.y = t * 0.4;
+                    head.position.y = 2.35 + Math.sin(t * 1.2) * 0.03;
+                    pillarMeshes.forEach((p, i) => { p.children[0].position.y = Math.sin(t + i * 1.5) * 0.1; });
+                }
+            },
+        ];
+
+        // ═══════════════════════════════════════
+        // NAVIGATION
+        // ═══════════════════════════════════════
+
+        function goTo(n) {
+            step = Math.max(0, Math.min(n, STEPS.length - 1));
+            const s = STEPS[step];
+            document.getElementById('step-count').textContent = `${step + 1} / ${STEPS.length}`;
+            document.getElementById('step-title').textContent = s.title;
+            document.getElementById('step-text').textContent = s.text;
+            document.getElementById('btn-prev').disabled = step === 0;
+            document.getElementById('btn-next').textContent = step < STEPS.length - 1 ? 'Next →' : '↺ Restart';
+            document.getElementById('progress').style.width = `${((step + 1) / STEPS.length) * 100}%`;
+            camTP.set(...s.cam);
+            camTL.set(...s.look);
+            s.setup();
+            curAnim = s.anim;
+        }
+
+        function setBadge(type, text = '') {
+            const el = document.getElementById('threat-badge');
+            el.className = type;
+            el.textContent = text;
+        }
+
+        document.getElementById('btn-next').onclick = () => {
+            if (step >= STEPS.length - 1) goTo(0); else goTo(step + 1);
+        };
+        document.getElementById('btn-prev').onclick = () => goTo(step - 1);
+        document.addEventListener('keydown', e => {
+            if (e.key === 'ArrowRight' || e.key === ' ') { e.preventDefault(); document.getElementById('btn-next').click(); }
+            if (e.key === 'ArrowLeft') document.getElementById('btn-prev').click();
+        });
+
+        goTo(0);
+
+        // ═══════════════════════════════════════
+        // RENDER
+        // ═══════════════════════════════════════
+
+        const clock = new THREE.Clock();
+
+        (function loop() {
+            requestAnimationFrame(loop);
+            const t = clock.getElapsedTime();
+            camera.position.lerp(camTP, 0.03);
+            controls.target.lerp(camTL, 0.03);
+            controls.update();
+            if (curAnim) curAnim(t);
+            // ambient breathing
+            torso.scale.x = 1 + Math.sin(t * 1.8) * 0.012;
+            torso.scale.z = 1 + Math.sin(t * 1.8) * 0.012;
+            renderer.render(scene, camera);
+        })();
+
+        window.addEventListener('resize', () => {
+            camera.aspect = innerWidth / innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(innerWidth, innerHeight);
+        });
+    </script>
+</body>
+
+</html>
