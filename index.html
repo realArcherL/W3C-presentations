@@ -496,6 +496,80 @@
             font-weight: 600;
         }
 
+        .scenario .impact-grid {
+            margin-top: 12px;
+            display: grid;
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+            gap: 8px;
+        }
+
+        .scenario .impact-card {
+            background: rgba(15, 23, 42, 0.55);
+            border: 1px solid #1f2937;
+            border-radius: 5px;
+            padding: 8px 7px;
+            min-height: 64px;
+        }
+
+        .scenario .impact-card span {
+            display: block;
+            font-size: 8px;
+            letter-spacing: 0.5px;
+            text-transform: uppercase;
+            color: #64748b;
+            margin-bottom: 6px;
+        }
+
+        .scenario .impact-card strong {
+            display: block;
+            font-size: 10px;
+            line-height: 1.4;
+            color: #e2e8f0;
+            font-weight: 600;
+        }
+
+        .scenario .user-view {
+            margin-top: 12px;
+            padding: 10px 11px;
+            border-radius: 5px;
+            border: 1px solid #253248;
+            background: rgba(15, 23, 42, 0.35);
+        }
+
+        .scenario .user-view .uv-label {
+            font-size: 8px;
+            letter-spacing: 1px;
+            text-transform: uppercase;
+            color: #93c5fd;
+            margin-bottom: 6px;
+        }
+
+        .scenario .user-view p {
+            font-size: 10px;
+            line-height: 1.65;
+            color: #cbd5e1;
+        }
+
+        .scenario[data-mode="allowed"] .user-view {
+            border-color: rgba(34, 197, 94, 0.35);
+            background: rgba(34, 197, 94, 0.08);
+        }
+
+        .scenario[data-mode="allowed-muted"] .user-view {
+            border-color: rgba(245, 158, 11, 0.35);
+            background: rgba(245, 158, 11, 0.08);
+        }
+
+        .scenario[data-mode="disallowed"] .user-view {
+            border-color: rgba(239, 68, 68, 0.35);
+            background: rgba(239, 68, 68, 0.08);
+        }
+
+        .scenario[data-mode="attack"] .user-view {
+            border-color: rgba(239, 68, 68, 0.45);
+            background: rgba(239, 68, 68, 0.1);
+        }
+
         /* ── Threat panel ── */
         .threat-panel {
             width: 420px;
@@ -690,6 +764,24 @@
         <div class="label" id="sc-label">Scenario</div>
         <h3 id="sc-title"></h3>
         <p id="sc-text"></p>
+        <div class="impact-grid" id="sc-impacts">
+            <div class="impact-card">
+                <span>Video</span>
+                <strong id="sc-video">—</strong>
+            </div>
+            <div class="impact-card">
+                <span>Audio</span>
+                <strong id="sc-audio">—</strong>
+            </div>
+            <div class="impact-card">
+                <span>User Action</span>
+                <strong id="sc-action">—</strong>
+            </div>
+        </div>
+        <div class="user-view">
+            <div class="uv-label">User Perspective</div>
+            <p id="sc-user"></p>
+        </div>
         <span class="tag-pill" id="sc-pill"></span>
     </div>
 
@@ -943,7 +1035,7 @@
             if (cls) document.getElementById(cls).classList.add('hl');
         }
 
-        function setScenario(label, title, text, pillColor, pillText) {
+        function setScenario(label, title, text, pillColor, pillText, details = {}) {
             document.getElementById('sc-label').textContent = label;
             document.getElementById('sc-title').textContent = title;
             document.getElementById('sc-text').textContent = text;
@@ -952,6 +1044,11 @@
             pill.style.background = pillColor + '15';
             pill.style.color = pillColor;
             pill.style.border = '1px solid ' + pillColor + '33';
+            document.getElementById('sc-video').textContent = details.video || '—';
+            document.getElementById('sc-audio').textContent = details.audio || '—';
+            document.getElementById('sc-action').textContent = details.action || '—';
+            document.getElementById('sc-user').textContent = details.user || '';
+            document.getElementById('p-scenario').dataset.mode = details.mode || 'neutral';
         }
 
         function setBadge(t, txt = '') {
@@ -1058,7 +1155,13 @@
                     hlEnum('e-v1');
                     setScenario('Result', '"allowed"',
                         'All media may autoplay freely. The page starts the video and audio without waiting for user interaction. This is the simplest case.',
-                        '#22c55e', '✓ Play everything');
+                        '#22c55e', '✓ Play everything', {
+                        mode: 'allowed',
+                        video: 'Starts instantly',
+                        audio: 'Plays with sound',
+                        action: 'No click required',
+                        user: 'The page feels immediate, but unexpected sound can start without any gesture.'
+                    });
                 },
                 anim(t) { a3.dot.position.copy(a3.curve.getPoint((t * 0.4) % 1)); }
             },
@@ -1076,7 +1179,13 @@
                     hlEnum('e-v2');
                     setScenario('Result', '"allowed-muted"',
                         'Only inaudible media may autoplay. The page can set video.muted = true and play, or show a muted video with an unmute button. This middle state reveals the policy shape — not just yes/no.',
-                        '#f59e0b', '⚡ Silent playback only');
+                        '#f59e0b', '⚡ Silent playback only', {
+                        mode: 'allowed-muted',
+                        video: 'Starts muted',
+                        audio: 'Blocked at autoplay',
+                        action: 'Unmute click expected',
+                        user: 'Motion can start automatically, but sound stays off until the user chooses to enable it.'
+                    });
                 },
                 anim(t) { a3.dot.position.copy(a3.curve.getPoint((t * 0.4) % 1)); }
             },
@@ -1094,7 +1203,13 @@
                     hlEnum('e-v3');
                     setScenario('Result', '"disallowed"',
                         'Total block. No autoplay of any kind. The page skips media downloads to save bandwidth and CPU, shows a static poster. This is the most restrictive policy.',
-                        '#ef4444', '✕ No autoplay');
+                        '#ef4444', '✕ No autoplay', {
+                        mode: 'disallowed',
+                        video: 'Does not start',
+                        audio: 'Does not start',
+                        action: 'Play click required',
+                        user: 'Nothing surprises the user. Media waits for intent, reducing noise and data usage.'
+                    });
                 },
                 anim(t) { a3.dot.position.copy(a3.curve.getPoint((t * 0.4) % 1)); }
             },
@@ -1106,8 +1221,8 @@
                     hideAllPanels();
                     showPanel('p-browser');
                     showPanel('p-enum');
-                    showArrow(a1); showArrow(a2); showArrow(a4);
-                    numLabels[0].visible = true; numLabels[1].visible = true; numLabels[3].visible = true;
+                    showArrow(a1); showArrow(a2);
+                    numLabels[0].visible = true; numLabels[1].visible = true;
                 },
                 anim(t) { a4.dot.position.copy(a4.curve.getPoint((t * 0.3) % 1)); }
             },
@@ -1171,7 +1286,13 @@
                     showPanel('p-scenario');
                     setScenario('Attack Pattern', 'Start muted → Unmute',
                         '1. Detect "allowed-muted"\n2. Set video.muted = true\n3. Call play() — succeeds\n4. Set video.muted = false\n5. Sound blasts — preference bypassed',
-                        '#ef4444', '⚠ User preference circumvented');
+                        '#ef4444', '⚠ User preference circumvented', {
+                        mode: 'attack',
+                        video: 'Autoplay succeeds',
+                        audio: 'Later force-enabled',
+                        action: 'No new gesture',
+                        user: 'The user can hear unexpected sound despite a policy that initially allowed only silent autoplay.'
+                    });
                     setBadge('d', '⚠ IT5: Mute-then-unmute');
                 },
                 anim(t) { a3.dot.position.copy(a3.curve.getPoint((t * 0.35) % 1)); }
